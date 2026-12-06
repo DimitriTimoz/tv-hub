@@ -345,7 +345,7 @@ button, input {
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
-  scroll-behavior: smooth;
+  scroll-padding-top: 88px;
 }
 
 .stage::-webkit-scrollbar {

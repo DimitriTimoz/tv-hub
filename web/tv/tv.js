@@ -97,6 +97,7 @@
     },
     lastActivityAt: Date.now(),
     focusedEl: null,
+    viewFocus: new Map(),
     ws: null,
   };
 
@@ -439,10 +440,7 @@
   function handleRemoteCommand(cmd, data) {
     const dirMap = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
     if (dirMap[cmd]) {
-      if (state.player.open) {
-        wakePlayerOsd();
-      }
-      moveFocus(dirMap[cmd]);
+      navigate(dirMap[cmd]);
       return;
     }
     if (cmd === 'select') {
@@ -579,66 +577,104 @@
     if (el) {
       if (document.activeElement?.tagName === 'INPUT' && document.activeElement !== el) document.activeElement.blur();
       el.classList.add('focused');
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      if ($(`view-${state.tab}`)?.contains(el)) state.viewFocus.set(state.tab, focusKey(el));
+      el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
     }
+  }
+
+  function focusKey(el) {
+    if (!el) return null;
+    if (el.id) return `#${el.id}`;
+    const action = Object.entries(el.dataset).find(([key]) => key !== 'focus' && !key.startsWith('i18n'));
+    return action ? JSON.stringify(action) : null;
+  }
+
+  function activeNav() {
+    return navButtons().find((button) => button.dataset.tab === state.tab);
   }
 
   function ensureFocus() {
     const candidates = getFocusableList();
-    if (!candidates.length) return;
-    if (state.focusedEl && candidates.includes(state.focusedEl)) return;
-    const activeTab = candidates.find((e) => e.classList.contains('active') || e.classList.contains('primary'));
-    setFocus(activeTab || candidates[0]);
+    if (candidates.includes(state.focusedEl)) return;
+    const key = focusKey(state.focusedEl);
+    const replacement = key && candidates.find((el) => focusKey(el) === key);
+    setFocus(replacement || candidates.find((el) => el.classList.contains('active') || el.classList.contains('primary')) || candidates[0]);
+  }
+
+  function focusView(candidates) {
+    const view = $(`view-${state.tab}`);
+    const content = candidates.filter((el) => view.contains(el));
+    const key = state.viewFocus.get(state.tab);
+    const previous = key && content.find((el) => focusKey(el) === key);
+    const entry = content.find((el) => el.id === 'hero-play-btn' ||
+      (state.tab === 'livetv' && el.matches('[data-tvch]')) ||
+      el.matches('#cinema-search-input, #yt-search-input'));
+    setFocus(previous || entry || content[0] || activeNav());
+  }
+
+  function restoreViewFocus() {
+    if (getFocusScope() === document) focusView(getFocusableList());
+    else ensureFocus();
   }
 
   function moveFocus(key) {
+    ensureFocus();
+    const current = state.focusedEl;
+    if (!current) return;
     const candidates = getFocusableList();
-    if (!candidates.length) return;
-    if (!state.focusedEl || !candidates.includes(state.focusedEl)) {
-      ensureFocus();
+    const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+    const reverse = key === 'ArrowLeft' || key === 'ArrowUp';
+    const topbar = $('topbar');
+    const fromMenu = topbar.contains(current);
+    const standardView = getFocusScope() === document;
+
+    if (standardView && fromMenu) {
+      if (horizontal) {
+        const menu = candidates.filter((el) => topbar.contains(el));
+        const next = menu[menu.indexOf(current) + (reverse ? -1 : 1)];
+        if (next) setFocus(next);
+      } else if (key === 'ArrowDown') {
+        const tab = current.dataset.tab;
+        if (tab && tab !== state.tab) switchTab(tab);
+        focusView(getFocusableList());
+      }
       return;
     }
 
-    const cur = state.focusedEl.getBoundingClientRect();
-    const cx = cur.left + cur.width / 2;
-    const cy = cur.top + cur.height / 2;
-
-    let best = null;
+    const cur = current.getBoundingClientRect();
+    const origin = horizontal ? cur.left + cur.width / 2 : cur.top + cur.height / 2;
+    const [start, end] = horizontal ? ['top', 'bottom'] : ['left', 'right'];
+    let best;
     let bestScore = Infinity;
-
     for (const el of candidates) {
-      if (el === state.focusedEl) continue;
-      const r = el.getBoundingClientRect();
-      const ex = r.left + r.width / 2;
-      const ey = r.top + r.height / 2;
-      const dx = ex - cx;
-      const dy = ey - cy;
-
-      let valid = false;
-      let primary = 0;
-      let secondary = 0;
-      if (key === 'ArrowRight' && dx > 10) {
-        valid = true; primary = dx; secondary = Math.abs(dy);
-      } else if (key === 'ArrowLeft' && dx < -10) {
-        valid = true; primary = -dx; secondary = Math.abs(dy);
-      } else if (key === 'ArrowDown' && dy > 10) {
-        valid = true; primary = dy; secondary = Math.abs(dx);
-      } else if (key === 'ArrowUp' && dy < -10) {
-        valid = true; primary = -dy; secondary = Math.abs(dx);
-      }
-
-      if (!valid) continue;
-      // Penalize orthogonal drift heavily so horizontal rows stay on row and vertical jumps pick closest column
-      const score = primary + secondary * 2.4;
+      if (el === current || (standardView && topbar.contains(el))) continue;
+      const target = el.getBoundingClientRect();
+      const center = horizontal ? target.left + target.width / 2 : target.top + target.height / 2;
+      const distance = (center - origin) * (reverse ? -1 : 1);
+      if (distance <= 8) continue;
+      const overlap = Math.min(cur[end], target[end]) - Math.max(cur[start], target[start]);
+      if (horizontal && overlap < Math.min(cur.height, target.height) * 0.4) continue;
+      const offset = Math.abs((cur[start] + cur[end] - target[start] - target[end]) / 2);
+      const score = distance + offset * (horizontal ? 2 : 0.3) + Math.max(0, -overlap) * 1.8;
       if (score < bestScore) {
         bestScore = score;
         best = el;
       }
     }
 
-    if (best) {
-      setFocus(best);
+    if (best) setFocus(best);
+    else if (standardView && key === 'ArrowUp') setFocus(activeNav());
+  }
+
+  function navigate(key) {
+    if (state.player.open) {
+      if (key === 'ArrowUp' && state.player.session?.is_live && getFocusScope() === $('player-osd')) {
+        toggleZapDrawer(true);
+        return;
+      }
+      wakePlayerOsd();
     }
+    moveFocus(key);
   }
 
   function activateFocused() {
@@ -678,6 +714,7 @@
     if (state.player.open) { closePlayer(); return; }
     if (!$('slideshow-overlay').classList.contains('hidden')) { closeSlideshow(); return; }
     if (state.detailOpen) { closeDetail(); return; }
+    if ($('stage').contains(state.focusedEl)) { setFocus(activeNav()); return; }
     if (state.tab !== 'home') { switchTab('home'); }
   }
 
@@ -697,8 +734,7 @@
 
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       e.preventDefault();
-      if (state.player.open) wakePlayerOsd();
-      moveFocus(e.key);
+      navigate(e.key);
       return;
     }
     if (e.key === 'Enter' || e.key === ' ') {
@@ -793,8 +829,7 @@
     }
     else if (tab === 'airplay') renderAirPlay();
 
-    const activeNav = navButtons().find((btn) => btn.dataset.tab === tab);
-    if (activeNav) setFocus(activeNav);
+    setFocus(activeNav());
   }
 
   navButtons().forEach((btn) => {
@@ -1455,7 +1490,7 @@
     state.detailRequest += 1;
     state.detailOpen = false;
     $('detail-modal').classList.add('hidden');
-    ensureFocus();
+    restoreViewFocus();
   }
 
   function renderDetailModal() {
@@ -1907,7 +1942,7 @@
       duration: 0,
     }, { ended_naturally: endedNaturally });
 
-    ensureFocus();
+    restoreViewFocus();
   }
 
   function relaySyncPlayAction(action, positionSec, itemId = '') {
@@ -2557,7 +2592,7 @@
   function closeSlideshow() {
     if (state.photos.slideshowTimer) clearInterval(state.photos.slideshowTimer);
     $('slideshow-overlay').classList.add('hidden');
-    ensureFocus();
+    restoreViewFocus();
   }
 
   // ---------------------------------------------------------------------------
