@@ -1769,6 +1769,11 @@ html.tv-kiosk * {
   z-index: 1;
 }
 
+/* Keep native subtitles inside the TV's visible area. */
+#tv-video::-webkit-media-text-track-container {
+  transform: translateY(-6vh);
+}
+
 /* YouTube embed sits above the <video>, below every overlay */
 .yt-embed-frame {
   position: absolute;
