@@ -68,6 +68,8 @@
     detailOpen: false,
     detailRequest: 0,
     ccOpen: false,
+    ccMarkup: null,
+    ccReturnFocus: null,
     pipTimer: null,
     osdTimer: null,
     volTimer: null,
@@ -275,6 +277,14 @@
     };
   }
 
+  function applyTvState(snapshot) {
+    if (!snapshot || snapshot.updated_at < state.tv.updated_at) return;
+    state.tv = snapshot;
+    updateTopbarStatus();
+    if (state.ccOpen) renderControlCenter();
+    if (state.tab === 'airplay') renderAirPlay();
+  }
+
   function handleWsMessage(msg) {
     const type = msg.type;
     if (type === 'init') {
@@ -291,10 +301,7 @@
       return;
     }
     if (type === 'tv_state') {
-      state.tv = msg.state || {};
-      updateTopbarStatus();
-      if (state.ccOpen) renderControlCenter();
-      if (state.tab === 'airplay') renderAirPlay();
+      applyTvState(msg.state);
       return;
     }
     if (type === 'ha_entities') {
@@ -569,7 +576,7 @@
     });
   }
 
-  function setFocus(el) {
+  function setFocus(el, scroll = true) {
     if (state.focusedEl && state.focusedEl !== el) {
       state.focusedEl.classList.remove('focused');
     }
@@ -578,7 +585,7 @@
       if (document.activeElement?.tagName === 'INPUT' && document.activeElement !== el) document.activeElement.blur();
       el.classList.add('focused');
       if ($(`view-${state.tab}`)?.contains(el)) state.viewFocus.set(state.tab, focusKey(el));
-      el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+      if (scroll) el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
     }
   }
 
@@ -3109,17 +3116,46 @@
   // ---------------------------------------------------------------------------
   // Control Center Right Drawer
   // ---------------------------------------------------------------------------
+  let controlRequest = Promise.resolve();
+
+  function queuePanelAction(action) {
+    controlRequest = controlRequest.then(action).catch((err) => {
+      showToast(t('controlCenter'), err.message, 'red', 4);
+    });
+    return controlRequest;
+  }
+
+  function postPanelAction(path, body) {
+    return queuePanelAction(async () => {
+      const result = await apiPost(path, body);
+      if (result.ok === false) throw new Error(result.error || t('controlCenter'));
+      if (path === '/api/tv/settings') applyTvState(result);
+    });
+  }
+
   function toggleControlCenter(force = null) {
-    state.ccOpen = force !== null ? force : !state.ccOpen;
+    const open = force !== null ? force : !state.ccOpen;
+    if (open === state.ccOpen) return;
+    state.ccOpen = open;
     const cc = $('control-center');
-    cc.classList.toggle('hidden', !state.ccOpen);
-    if (state.ccOpen) {
+    cc.classList.toggle('hidden', !open);
+    if (open) {
+      state.ccReturnFocus = state.focusedEl;
       renderControlCenter();
-      ensureFocus();
+      cc.scrollTop = 0;
+      setFocus($('cc-mute'));
     } else {
-      ensureFocus();
+      const previous = state.ccReturnFocus;
+      state.ccReturnFocus = null;
+      if (getFocusableList().includes(previous)) setFocus(previous);
+      else ensureFocus();
     }
   }
+
+  $('control-center').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-focus]');
+    if (button && !button.disabled) setFocus(button, false);
+  }, { capture: true });
 
   function renderControlCenter() {
     const cc = $('control-center');
@@ -3133,7 +3169,7 @@
     const privacyOn = cameraPrivacyOn();
     const saverModes = screensaverModes();
 
-    cc.innerHTML = `
+    const markup = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
         <div style="font-size:22px; font-weight:800;">${t('controlCenter')}</div>
         <div style="display:flex; gap:8px;">
@@ -3208,37 +3244,57 @@
       </div>
     `;
 
+    if (markup === state.ccMarkup) return;
+    const previous = cc.contains(state.focusedEl) ? state.focusedEl : null;
+    const key = focusKey(previous);
+    const scrollTop = cc.scrollTop;
+    cc.innerHTML = markup;
+    state.ccMarkup = markup;
+    cc.scrollTop = scrollTop;
+
     $('cc-close').onclick = () => toggleControlCenter(false);
-    $('cc-sleep-tv').onclick = () => { toggleControlCenter(false); apiPost('/api/tv/power', { on: false }); };
-    $('cc-vol-down').onclick = () => apiPost('/api/audio/volume', { delta: -5 });
-    $('cc-vol-up').onclick = () => apiPost('/api/audio/volume', { delta: 5 });
-    $('cc-mute').onclick = () => apiPost('/api/audio/mute', {});
+    $('cc-sleep-tv').onclick = () => { toggleControlCenter(false); postPanelAction('/api/tv/power', { on: false }); };
+    $('cc-vol-down').onclick = () => postPanelAction('/api/audio/volume', { delta: -5 });
+    $('cc-vol-up').onclick = () => postPanelAction('/api/audio/volume', { delta: 5 });
+    $('cc-mute').onclick = () => postPanelAction('/api/audio/mute', {});
     cc.querySelectorAll('[data-sink]').forEach((b) => {
-      b.onclick = () => apiPost('/api/audio/sink', { sink: b.dataset.sink });
+      b.onclick = () => postPanelAction('/api/audio/sink', { sink: b.dataset.sink });
     });
     bind();
-    if ($('cc-ambilight')) $('cc-ambilight').onclick = async () => {
+    if ($('cc-ambilight')) $('cc-ambilight').onclick = () => queuePanelAction(async () => {
       const next = !state.tv.ambilight_hue;
-      await apiPost('/api/tv/settings', { ambilight_hue: next });
-      if (next && state.player.open && !$('tv-video').paused) startAmbilightLoop($('tv-video'));
-      else if (next && state.screensaver.active && selectedSaverMode() === 'fireplace' && $('screensaver-canvas')) startAmbilightLoop($('screensaver-canvas'));
-      else if (!next) stopAmbilightLoop(true);
-    };
+      applyTvState(await apiPost('/api/tv/settings', { ambilight_hue: next }));
+      const enabled = state.tv.ambilight_hue;
+      if (enabled && state.player.open && !$('tv-video').paused) startAmbilightLoop($('tv-video'));
+      else if (enabled && state.screensaver.active && selectedSaverMode() === 'fireplace' && $('screensaver-canvas')) startAmbilightLoop($('screensaver-canvas'));
+      else if (!enabled) stopAmbilightLoop(true);
+    });
     cc.querySelectorAll('[data-amb-profile]').forEach((b) => {
-      b.onclick = () => apiPost('/api/tv/settings', { ambilight_profile: b.dataset.ambProfile });
+      b.onclick = () => postPanelAction('/api/tv/settings', { ambilight_profile: b.dataset.ambProfile });
     });
     if ($('cc-pip')) $('cc-pip').onclick = () => togglePip(!overlayVisible('pip-overlay'), 20);
     if ($('cc-privacy')) $('cc-privacy').onclick = () => haAction(privacyEntity, 'toggle');
     if ($('cc-airplay')) $('cc-airplay').onclick = () => { toggleControlCenter(false); switchTab('airplay'); };
     if ($('cc-close-extra')) $('cc-close-extra').onclick = () => apiPost('/api/tv/command', { command: 'close_extra_window' });
     cc.querySelectorAll('[data-sleep]').forEach((b) => {
-      b.onclick = () => apiPost('/api/tv/sleep_timer', { minutes: Number(b.dataset.sleep), end_of_episode: false });
+      b.onclick = () => postPanelAction('/api/tv/sleep_timer', { minutes: Number(b.dataset.sleep), end_of_episode: false });
     });
-    $('cc-sleep-ep').onclick = () => apiPost('/api/tv/sleep_timer', { minutes: 0, end_of_episode: true });
+    $('cc-sleep-ep').onclick = () => postPanelAction('/api/tv/sleep_timer', { minutes: 0, end_of_episode: true });
     cc.querySelectorAll('[data-ss-mode]').forEach((b) => {
-      b.onclick = () => apiPost('/api/tv/settings', { screensaver_mode: saverValues[b.dataset.ssMode] });
+      b.onclick = () => postPanelAction('/api/tv/settings', { screensaver_mode: saverValues[b.dataset.ssMode] });
     });
-    $('cc-launch-ss').onclick = () => { toggleControlCenter(false); startScreensaver(); };
+    $('cc-launch-ss').onclick = () => queuePanelAction(() => {
+      toggleControlCenter(false);
+      startScreensaver();
+    });
+
+    if (previous && getFocusScope() === cc) {
+      const candidates = getFocusableList();
+      const replacement = key && candidates.find((el) => focusKey(el) === key);
+      const related = previous.dataset.ambProfile ? $('cc-ambilight') : previous.id === 'cc-pip' ? $('cc-privacy') : null;
+      if (replacement) setFocus(replacement, false);
+      else setFocus(candidates.includes(related) ? related : $('cc-mute'));
+    }
   }
 
   // ---------------------------------------------------------------------------

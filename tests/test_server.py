@@ -694,6 +694,25 @@ iptv:
         self.assertEqual(restored["service_data"]["entity_id"], "light.test")
         self.assertEqual(restored["service_data"]["color_temp_kelvin"], 2700)
 
+    def test_concurrent_volume_changes_accumulate(self):
+        volume = 60
+
+        async def adjust(delta):
+            nonlocal volume
+            target = volume + delta
+            await asyncio.sleep(0.01)
+            volume = target
+            return {"volume": volume, "muted": False}
+
+        async def send_both():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await asyncio.gather(*(client.post("/api/audio/volume", json={"delta": 5}) for _ in range(2)))
+
+        with patch("app.server.adjust_volume", side_effect=adjust):
+            results = self.client.portal.call(send_both)
+        self.assertEqual(sorted(r.json()["volume"] for r in results), [65, 70])
+        self.assertEqual(app.state.hub.tv_state["volume"], 70)
+
     def test_audio_stream_endpoints_and_ui(self):
         page = self.client.get("/audio")
         self.assertEqual(page.status_code, 200)

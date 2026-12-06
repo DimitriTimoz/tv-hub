@@ -26,6 +26,7 @@ class BridgeHub:
         self.ha_entities: dict[str, dict[str, Any]] = {}
         self.tv_clients: set[WebSocket] = set()
         self.remote_clients: set[WebSocket] = set()
+        self.audio_lock = asyncio.Lock()
         self._pending_rpc: dict[str, asyncio.Future[Any]] = {}
 
         persisted = load_state()
@@ -78,14 +79,15 @@ class BridgeHub:
         }
 
     async def refresh_system_telemetry(self) -> None:
-        audio = await get_audio_status()
+        async with self.audio_lock:
+            audio = await get_audio_status()
+            self.tv_state.update(
+                volume=audio["volume"], muted=audio["muted"],
+                active_audio_label=audio["active_label"], audio_output=audio["active_label"],
+                audio_sinks=audio["sinks"],
+            )
         airplay = get_airplay_status()
         dpms = read_hdmi_dpms()
-        self.tv_state["volume"] = audio["volume"]
-        self.tv_state["muted"] = audio["muted"]
-        self.tv_state["active_audio_label"] = audio["active_label"]
-        self.tv_state["audio_output"] = audio["active_label"]
-        self.tv_state["audio_sinks"] = audio["sinks"]
         self.tv_state["airplay"] = airplay
         if dpms == "Off":
             self.tv_state["power"] = "standby"

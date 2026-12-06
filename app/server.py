@@ -358,45 +358,30 @@ async def dispatch_command(app_inst: FastAPI, command: str, data: dict[str, Any]
         is_on = hub.tv_state.get("power") != "standby"
         return await dispatch_command(app_inst, "power_off" if is_on else "power_on")
 
-    if command == "volume_set":
-        vol = int(payload.get("volume", 50))
-        st = await set_volume(vol)
-        await hub.update_tv_state({"volume": st["volume"], "muted": st["muted"]})
-        await hub.broadcast_to_tv({"type": "osd_volume", "volume": st["volume"], "muted": st["muted"]})
-        return st
+    if command in ("volume_set", "volume_up", "volume_down", "mute", "set_audio_output"):
+        async with hub.audio_lock:
+            if command == "volume_set":
+                st = await set_volume(int(payload.get("volume", 50)))
+            elif command in ("volume_up", "volume_down"):
+                delta = int(payload.get("delta") or (5 if command == "volume_up" else -5))
+                st = await adjust_volume(delta)
+            elif command == "mute":
+                muted = payload.get("muted")
+                st = await set_mute(muted if isinstance(muted, bool) else None)
+            else:
+                st = await set_default_sink(str(payload.get("sink") or "auto"))
 
-    if command in ("volume_up", "volume_down"):
-        delta = int(payload.get("delta") or (5 if command == "volume_up" else -5))
-        st = await adjust_volume(delta)
-        await hub.update_tv_state({"volume": st["volume"], "muted": st["muted"]})
-        await hub.broadcast_to_tv({"type": "osd_volume", "volume": st["volume"], "muted": st["muted"]})
-        return st
-
-    if command == "mute":
-        muted = payload.get("muted")
-        st = await set_mute(muted if isinstance(muted, bool) else None)
-        await hub.update_tv_state({"volume": st["volume"], "muted": st["muted"]})
-        await hub.broadcast_to_tv({"type": "osd_volume", "volume": st["volume"], "muted": st["muted"]})
-        return st
-
-    if command == "set_audio_output":
-        sink_target = str(payload.get("sink") or "auto")
-        st = await set_default_sink(sink_target)
-        await hub.update_tv_state({
-            "audio_output": st["active_label"],
-            "active_audio_label": st["active_label"],
-            "audio_sinks": st["sinks"],
-            "volume": st["volume"],
-            "muted": st["muted"],
-        })
-        await hub.broadcast_to_tv({
-            "type": "toast",
-            "title": "Audio output",
-            "message": st["active_label"],
-            "icon": "mdi:speaker-wireless",
-            "color": "blue",
-            "duration": 4,
-        })
+            patch = {"volume": st["volume"], "muted": st["muted"]}
+            if command == "set_audio_output":
+                patch.update(audio_output=st["active_label"], active_audio_label=st["active_label"], audio_sinks=st["sinks"])
+                feedback = {
+                    "type": "toast", "title": "Audio output", "message": st["active_label"],
+                    "icon": "mdi:speaker-wireless", "color": "blue", "duration": 4,
+                }
+            else:
+                feedback = {"type": "osd_volume", **patch}
+            await hub.update_tv_state(patch)
+            await hub.broadcast_to_tv(feedback)
         return st
 
     if command == "set_ambilight":
