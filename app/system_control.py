@@ -111,7 +111,7 @@ async def get_audio_status() -> dict[str, Any]:
             raw_sinks = json.loads(list_out)
             for s in raw_sinks:
                 sname = s.get("name", "")
-                if not sname or "auto_null" in sname:
+                if not sname or "auto_null" in sname or sname == "tv_hub_headphone":
                     continue
                 props = s.get("properties") or {}
                 desc = props.get("node.nick") or props.get("device.description") or s.get("description") or sname

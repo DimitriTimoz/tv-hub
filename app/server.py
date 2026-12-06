@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .ai_recommender import AIRecommender
+from .audio_stream import AudioStreamManager
 from .config import (
     WEB_DIR, contains_blocked_entity, get_config_schema, get_public_config, load_app_config, normalize_screensaver_mode, screensaver_modes,
 )
@@ -198,6 +199,7 @@ async def lifespan(app: FastAPI):
     )
     camera_http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=4.0))
     hub = BridgeHub(config.get("bridge_token") or "", public_config)
+    audio_stream = AudioStreamManager()
 
     app.state.config = config
     app.state.public_config = public_config
@@ -213,6 +215,7 @@ async def lifespan(app: FastAPI):
     app.state.seerr = seerr
     app.state.kyber = kyber
     app.state.recommender = recommender
+    app.state.audio_stream = audio_stream
     app.state.camera_http = camera_http
     app.state.hub = hub
     app.state.jf_user = jf_cfg.get("username", "")
@@ -296,6 +299,7 @@ async def lifespan(app: FastAPI):
             kyber.close(),
             recommender.close(),
             camera_http.aclose(),
+            audio_stream.close(),
             return_exceptions=True,
         )
 
@@ -1322,6 +1326,43 @@ async def ws_tv(ws: WebSocket):
         hub.tv_clients.discard(ws)
 
 
+@app.get("/api/audio/stream")
+async def api_audio_stream_status():
+    return app.state.audio_stream.get_status()
+
+
+class AudioStreamModeReq(BaseModel):
+    mode: str = "headphone"
+
+
+@app.post("/api/audio/stream/mode")
+async def api_audio_stream_mode(req: AudioStreamModeReq):
+    status = await app.state.audio_stream.set_mode(req.mode)
+    return {"status": "ok", **status}
+
+
+@app.websocket("/ws/audio")
+async def ws_audio(ws: WebSocket):
+    await ws.accept()
+    streamer: AudioStreamManager = app.state.audio_stream
+    await streamer.register(ws)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            with contextlib.suppress(Exception):
+                msg = json.loads(raw)
+                if msg.get("type") == "mode" and msg.get("mode"):
+                    await streamer.set_mode(str(msg["mode"]))
+                elif msg.get("type") == "ping":
+                    await ws.send_text('{"type":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        await streamer.unregister(ws)
+
+
 @app.websocket("/ws/remote")
 async def ws_remote(ws: WebSocket):
     await ws.accept()
@@ -1371,7 +1412,15 @@ async def serve_remote_index():
     return FileResponse(WEB_DIR / "remote" / "index.html")
 
 
+@app.get("/audio")
+@app.get("/audio/")
+async def serve_audio_index():
+    return FileResponse(WEB_DIR / "audio" / "index.html")
+
+
 if (WEB_DIR / "tv").exists():
     app.mount("/tv", StaticFiles(directory=str(WEB_DIR / "tv"), html=True), name="tv_static")
 if (WEB_DIR / "remote").exists():
     app.mount("/remote", StaticFiles(directory=str(WEB_DIR / "remote"), html=True), name="remote_static")
+if (WEB_DIR / "audio").exists():
+    app.mount("/audio", StaticFiles(directory=str(WEB_DIR / "audio"), html=True), name="audio_static")

@@ -679,6 +679,20 @@ iptv:
         self.assertEqual(restored["service_data"]["entity_id"], "light.test")
         self.assertEqual(restored["service_data"]["color_temp_kelvin"], 2700)
 
+    def test_audio_stream_endpoints_and_ui(self):
+        page = self.client.get("/audio")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Audio TV", page.text)
+
+        st = self.client.get("/api/audio/stream")
+        self.assertEqual(st.status_code, 200)
+        self.assertEqual(st.json()["mode"], "headphone")
+        self.assertEqual(st.json()["sample_rate"], 48000)
+
+        upd = self.client.post("/api/audio/stream/mode", json={"mode": "mirror"})
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.json()["mode"], "mirror")
+
 
 if __name__ == "__main__":
     unittest.main()
