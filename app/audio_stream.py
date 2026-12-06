@@ -11,8 +11,8 @@ from fastapi import WebSocket
 HEADPHONE_SINK_NAME = "tv_hub_headphone"
 SAMPLE_RATE = 48000
 CHANNELS = 2
-CHUNK_MS = 20
-CHUNK_BYTES = int(SAMPLE_RATE * CHANNELS * 2 * (CHUNK_MS / 1000.0))  # 3840 bytes = 20 ms s16le
+CHUNK_MS = 10
+CHUNK_BYTES = int(SAMPLE_RATE * CHANNELS * 2 * (CHUNK_MS / 1000.0))  # 1920 bytes = 10 ms s16le
 
 
 class AudioStreamManager:
@@ -139,6 +139,7 @@ class AudioStreamManager:
                 f"--rate={SAMPLE_RATE}",
                 f"--channels={CHANNELS}",
                 f"--latency-msec={CHUNK_MS}",
+                f"--process-time-msec={CHUNK_MS}",
                 f"--device={device}",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

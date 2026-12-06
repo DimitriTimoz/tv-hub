@@ -206,8 +206,8 @@
     </div>
 
     <div class="metrics">
-      <div class="metric"><b id="m-buf">—</b><span id="m-buf-lbl">Buffer</span></div>
-      <div class="metric"><b id="m-rate">48 kHz</b><span>PCM Stéréo</span></div>
+      <div class="metric"><b id="m-buf">—</b><span id="m-buf-lbl">Tampon navigateur</span></div>
+      <div class="metric"><b id="m-output">—</b><span>Sortie audio</span></div>
       <div class="metric"><b id="m-clients">0</b><span id="m-cli-lbl">Écoutes</span></div>
     </div>
 
@@ -218,6 +218,8 @@
     (() => {
       const SAMPLE_RATE = 48000;
       const CHANNELS = 2;
+      const PREBUFFER_MS = 30;
+      const MAX_BUFFER_MS = 70;
       let playing = false;
       let mode = 'mirror';
       let requestedMode = null;
@@ -226,7 +228,6 @@
       let gainNode = null;
       let workletNode = null;
       let nextPlayTime = 0;
-      let bufferedMs = 0;
 
       const toggleBtn = document.getElementById('toggle-btn');
       const statusPill = document.getElementById('status-pill');
@@ -234,36 +235,36 @@
       const volSlider = document.getElementById('vol-slider');
       const volPct = document.getElementById('vol-pct');
       const mBuf = document.getElementById('m-buf');
+      const mOutput = document.getElementById('m-output');
       const mClients = document.getElementById('m-clients');
 
       const workletCode = `
         class PcmRingProcessor extends AudioWorkletProcessor {
           constructor() {
             super();
-            this.capacity = 48000 * 2; // 1s ring buffer stereo interleaved
-            this.buf = new Float32Array(this.capacity);
+            const framesToSamples = (ms) => Math.round(sampleRate * ms / 1000) * 2;
+            this.targetStart = framesToSamples(${PREBUFFER_MS});
+            this.capacity = framesToSamples(${MAX_BUFFER_MS});
+            this.buf = new Int16Array(this.capacity);
             this.readIdx = 0;
             this.writeIdx = 0;
             this.count = 0;
             this.started = false;
-            this.targetStart = 2400 * 2; // ~50 ms prebuffer
-            this.port.onmessage = (e) => {
-              const samples = e.data;
-              if (!samples || !samples.length) return;
-              // Drop oldest frames if latency drifts above ~160ms
-              const maxBuffered = 7680 * 2;
-              if (this.count + samples.length > maxBuffered) {
-                const drop = (this.count + samples.length) - (3840 * 2);
-                const actualDrop = Math.min(this.count, drop - (drop % 2));
-                this.readIdx = (this.readIdx + actualDrop) % this.capacity;
-                this.count -= actualDrop;
+            this.nextReportFrame = 0;
+            this.port.onmessage = ({ data }) => {
+              let samples = new Int16Array(data);
+              if (this.count + samples.length > this.capacity) {
+                samples = samples.subarray(Math.max(0, samples.length - this.targetStart));
+                const drop = Math.max(0, this.count + samples.length - this.targetStart);
+                this.readIdx = (this.readIdx + drop) % this.capacity;
+                this.count -= drop;
               }
               for (let i = 0; i < samples.length; i++) {
                 this.buf[this.writeIdx] = samples[i];
                 this.writeIdx = (this.writeIdx + 1) % this.capacity;
               }
-              this.count = Math.min(this.capacity, this.count + samples.length);
-              if (!this.started && this.count >= this.targetStart) this.started = true;
+              this.count += samples.length;
+              if (this.count >= this.targetStart) this.started = true;
             };
           }
           process(_inputs, outputs) {
@@ -272,22 +273,27 @@
             const left = out[0];
             const right = out[1];
             const frames = left.length;
-            if (!this.started || this.count < frames * 2) {
+            if (currentFrame >= this.nextReportFrame) {
+              this.port.postMessage({ bufferedFrames: this.count / 2 });
+              this.nextReportFrame = currentFrame + sampleRate / 4;
+            }
+            if (this.started && this.count < frames * 2) {
+              this.started = false;
+              this.count = 0;
+              this.readIdx = this.writeIdx;
+            }
+            if (!this.started) {
               left.fill(0);
               right.fill(0);
-              if (this.count === 0) this.started = false;
               return true;
             }
             for (let i = 0; i < frames; i++) {
-              left[i] = this.buf[this.readIdx];
+              left[i] = this.buf[this.readIdx] / 32768;
               this.readIdx = (this.readIdx + 1) % this.capacity;
-              right[i] = this.buf[this.readIdx];
+              right[i] = this.buf[this.readIdx] / 32768;
               this.readIdx = (this.readIdx + 1) % this.capacity;
             }
             this.count -= frames * 2;
-            if ((currentFrame & 15) === 0) {
-              this.port.postMessage({ bufferedFrames: this.count / 2 });
-            }
             return true;
           }
         }
@@ -327,35 +333,26 @@
         }
       }
 
-      function int16BytesToFloat32Interleaved(arrayBuffer) {
-        const i16 = new Int16Array(arrayBuffer);
-        const f32 = new Float32Array(i16.length);
-        for (let i = 0; i < i16.length; i++) {
-          f32[i] = i16[i] / 32768.0;
-        }
-        return f32;
-      }
+      function scheduleFallbackBuffer(packet) {
+        const samples = new Int16Array(packet);
+        const frames = samples.length / CHANNELS;
+        const now = audioCtx.currentTime;
+        if (nextPlayTime < now) nextPlayTime = now + PREBUFFER_MS / 1000;
+        if (nextPlayTime + frames / SAMPLE_RATE - now > MAX_BUFFER_MS / 1000) return;
 
-      function scheduleFallbackBuffer(f32Interleaved) {
-        const frames = f32Interleaved.length / CHANNELS;
         const buf = audioCtx.createBuffer(CHANNELS, frames, SAMPLE_RATE);
         const l = buf.getChannelData(0);
         const r = buf.getChannelData(1);
         for (let i = 0; i < frames; i++) {
-          l[i] = f32Interleaved[i * 2];
-          r[i] = f32Interleaved[i * 2 + 1];
-        }
-        const now = audioCtx.currentTime;
-        if (nextPlayTime < now || nextPlayTime - now > 0.2) {
-          nextPlayTime = now + 0.05;
+          l[i] = samples[i * 2] / 32768;
+          r[i] = samples[i * 2 + 1] / 32768;
         }
         const src = audioCtx.createBufferSource();
         src.buffer = buf;
         src.connect(gainNode);
         src.start(nextPlayTime);
         nextPlayTime += frames / SAMPLE_RATE;
-        bufferedMs = Math.max(0, Math.round((nextPlayTime - now) * 1000));
-        mBuf.textContent = `${bufferedMs} ms`;
+        mBuf.textContent = `${Math.round((nextPlayTime - now) * 1000)} ms`;
       }
 
       async function startStream() {
@@ -366,6 +363,10 @@
         const Ctx = window.AudioContext || window.webkitAudioContext;
         audioCtx = new Ctx({ sampleRate: SAMPLE_RATE, latencyHint: 'interactive' });
         await audioCtx.resume();
+        const outputLatency = audioCtx.outputLatency;
+        if (Number.isFinite(outputLatency)) {
+          mOutput.textContent = `${Math.round((audioCtx.baseLatency + outputLatency) * 1000)} ms`;
+        }
         gainNode = audioCtx.createGain();
         gainNode.gain.value = Number(volSlider.value) / 100;
         gainNode.connect(audioCtx.destination);
@@ -404,11 +405,10 @@
         };
         ws.onmessage = (ev) => {
           if (!(ev.data instanceof ArrayBuffer)) return;
-          const f32 = int16BytesToFloat32Interleaved(ev.data);
           if (workletNode) {
-            workletNode.port.postMessage(f32, [f32.buffer]);
+            workletNode.port.postMessage(ev.data, [ev.data]);
           } else {
-            scheduleFallbackBuffer(f32);
+            scheduleFallbackBuffer(ev.data);
           }
         };
         ws.onclose = () => {
@@ -419,7 +419,9 @@
       async function stopStream() {
         playing = false;
         setUiState(false);
+        nextPlayTime = 0;
         mBuf.textContent = '—';
+        mOutput.textContent = '—';
         if (ws) {
           try { ws.close(); } catch {}
           ws = null;
