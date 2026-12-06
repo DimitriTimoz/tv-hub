@@ -20,7 +20,7 @@ class AudioStreamManager:
 
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
-        self.mode: str = "headphone"  # "headphone" (TV muted) | "mirror" (TV + headphone)
+        self.mode: str = "mirror"  # "headphone" (TV muted) | "mirror" (TV + headphone)
         self._lock = asyncio.Lock()
         self._proc: asyncio.subprocess.Process | None = None
         self._pump_task: asyncio.Task[Any] | None = None
@@ -184,9 +184,10 @@ class AudioStreamManager:
             self.clients.discard(ws)
             if not self.clients:
                 await self._stop_capture_locked(restore_sink=True)
+                self.mode = "mirror"
 
     async def set_mode(self, mode: str) -> dict[str, Any]:
-        normalized = "mirror" if str(mode).strip().lower() == "mirror" else "headphone"
+        normalized = "headphone" if str(mode).strip().lower() == "headphone" else "mirror"
         async with self._lock:
             changed = normalized != self.mode
             self.mode = normalized

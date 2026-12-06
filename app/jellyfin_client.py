@@ -428,7 +428,17 @@ class JellyfinClient:
 
         formatted = _format_item(item)
         sources = item.get("MediaSources") or []
-        source_id = sources[0]["Id"] if sources else item_id
+        source = sources[0] if sources else {}
+        wrapper = source.get("Container") == "strm"
+        if wrapper:
+            # STRM entries can advertise only video until Jellyfin probes the source.
+            try:
+                playback = await self.get_json(f"/Items/{item_id}/PlaybackInfo", {"UserId": uid})
+            except httpx.HTTPError:
+                playback = {}
+            source = next((candidate for candidate in playback.get("MediaSources") or []
+                           if any(stream.get("Type") == "Audio" for stream in candidate.get("MediaStreams") or [])), source)
+        source_id = source.get("Id") or item_id
         play_session_id = hashlib.sha1(f"{item_id}-{time.time()}".encode()).hexdigest()[:16]
 
         # Extract streams
@@ -437,10 +447,9 @@ class JellyfinClient:
         video_codec = ""
         audio_codec = ""
         container = ""
-        if sources:
-            src = sources[0]
-            container = (src.get("Container") or "").lower()
-            for st in src.get("MediaStreams") or []:
+        if source:
+            container = (source.get("Container") or "").lower()
+            for st in source.get("MediaStreams") or []:
                 if st.get("Type") == "Video" and not video_codec:
                     video_codec = (st.get("Codec") or "").lower()
                 elif st.get("Type") == "Audio":
@@ -484,20 +493,22 @@ class JellyfinClient:
         # otherwise use high-bitrate HLS with stream copy (remux) enabled before falling back to transcoding.
         is_default_audio = audio_index is None or audio_index == default_audio_idx
         direct_ok = (
-            container in ("mp4", "m4v", "webm", "mkv", "matroska")
+            not wrapper
+            and container in ("mp4", "m4v", "webm", "mkv", "matroska")
             and video_codec in ("h264", "avc1", "hevc", "h265", "vp9", "av1")
             and audio_codec in ("aac", "mp3", "opus", "flac", "vorbis")
             and (len(audio_tracks) <= 1 or is_default_audio)
         )
 
+        copy_audio = audio_codec in ("aac", "mp3", "opus")
         hls_params = {
             "MediaSourceId": source_id,
             "DeviceId": self.device_id,
             "PlaySessionId": play_session_id,
             "VideoCodec": "h264,hevc",
-            "AudioCodec": "aac,mp3,opus",
+            "AudioCodec": "aac,mp3,opus" if copy_audio else "aac",
             "AllowVideoStreamCopy": "true",
-            "AllowAudioStreamCopy": "true",
+            "AllowAudioStreamCopy": "true" if copy_audio else "false",
             "MaxStreamingBitrate": "120000000",
             "MaxWidth": "3840",
             "MaxHeight": "2160",

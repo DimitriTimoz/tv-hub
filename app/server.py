@@ -1404,7 +1404,7 @@ async def api_audio_stream_status():
 
 
 class AudioStreamModeReq(BaseModel):
-    mode: str = "headphone"
+    mode: str = "mirror"
 
 
 @app.post("/api/audio/stream/mode")

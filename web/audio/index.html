@@ -191,10 +191,10 @@
 
     <div class="section-lbl" id="lbl-mode">Routage du son sur la TV</div>
     <div class="mode-grid">
-      <button class="mode-btn active" type="button" data-mode="headphone" id="btn-mode-headphone">
+      <button class="mode-btn" type="button" data-mode="headphone" id="btn-mode-headphone">
         Casque seul<br><small style="color:var(--muted);font-weight:400">Coupe le son TV</small>
       </button>
-      <button class="mode-btn" type="button" data-mode="mirror" id="btn-mode-mirror">
+      <button class="mode-btn active" type="button" data-mode="mirror" id="btn-mode-mirror">
         TV + Casque<br><small style="color:var(--muted);font-weight:400">Sortie simultanée</small>
       </button>
     </div>
@@ -219,7 +219,8 @@
       const SAMPLE_RATE = 48000;
       const CHANNELS = 2;
       let playing = false;
-      let mode = 'headphone';
+      let mode = 'mirror';
+      let requestedMode = null;
       let ws = null;
       let audioCtx = null;
       let gainNode = null;
@@ -305,7 +306,7 @@
           const r = await fetch('/api/audio/stream');
           if (!r.ok) return;
           const d = await r.json();
-          if (d.mode) setModeUi(d.mode);
+          if (d.mode && requestedMode === null) setModeUi(d.mode);
           mClients.textContent = String(d.clients ?? 0);
         } catch {}
       }
@@ -317,18 +318,13 @@
         });
       }
 
-      async function applyMode(nextMode) {
+      function applyMode(nextMode) {
         setModeUi(nextMode);
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'mode', mode }));
         } else {
-          await fetch('/api/audio/stream/mode', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ mode }),
-          }).catch(() => {});
+          requestedMode = mode;
         }
-        refreshStatus();
       }
 
       function int16BytesToFloat32Interleaved(arrayBuffer) {
@@ -400,7 +396,10 @@
         ws = new WebSocket(`${proto}//${location.host}/ws/audio`);
         ws.binaryType = 'arraybuffer';
         ws.onopen = () => {
-          ws.send(JSON.stringify({ type: 'mode', mode }));
+          if (requestedMode !== null) {
+            ws.send(JSON.stringify({ type: 'mode', mode: requestedMode }));
+            requestedMode = null;
+          }
           refreshStatus();
         };
         ws.onmessage = (ev) => {

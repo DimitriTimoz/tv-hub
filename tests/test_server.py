@@ -701,12 +701,41 @@ iptv:
 
         st = self.client.get("/api/audio/stream")
         self.assertEqual(st.status_code, 200)
-        self.assertEqual(st.json()["mode"], "headphone")
+        self.assertEqual(st.json()["mode"], "mirror")
         self.assertEqual(st.json()["sample_rate"], 48000)
 
-        upd = self.client.post("/api/audio/stream/mode", json={"mode": "mirror"})
+        upd = self.client.post("/api/audio/stream/mode", json={"mode": "headphone"})
         self.assertEqual(upd.status_code, 200)
-        self.assertEqual(upd.json()["mode"], "mirror")
+        self.assertEqual(upd.json()["mode"], "headphone")
+        streamer = app.state.audio_stream
+        listener = object()
+        streamer.clients.add(listener)
+        with patch.object(streamer, "_stop_capture_locked", AsyncMock()) as stop:
+            self.client.portal.call(streamer.unregister, listener)
+        stop.assert_awaited_once_with(restore_sink=True)
+        self.assertEqual(streamer.mode, "mirror")
+
+    def test_strm_playback_discovers_audio_and_transcodes_eac3(self):
+        video = {"Type": "Video", "Index": 0, "Codec": "h264"}
+        audio = {"Type": "Audio", "Index": 1, "Codec": "eac3", "IsDefault": True}
+        item = {"Id": "movie", "Type": "Movie", "Name": "Movie", "MediaSources": [
+            {"Id": "stub", "Container": "strm", "MediaStreams": [video]},
+        ]}
+        playback = {"MediaSources": [{"Id": "resolved", "Container": "mkv", "MediaStreams": [video, audio]}]}
+        jf = app.state.jellyfin
+        with (patch.object(jf, "ensure_auth", AsyncMock(return_value=("user", "token"))),
+              patch.object(jf, "get_json", AsyncMock(side_effect=[item, playback])) as get):
+            response = self.client.get("/api/jellyfin/play/movie")
+        get.assert_awaited_with("/Items/movie/PlaybackInfo", {"UserId": "user"})
+        self.assertEqual(response.status_code, 200)
+        session = response.json()
+        self.assertEqual(session["mode"], "hls")
+        self.assertEqual(session["audio_tracks"][0]["codec"], "eac3")
+        query = parse_qs(urlsplit(session["stream_url"]).query)
+        self.assertEqual(query["MediaSourceId"], ["resolved"])
+        self.assertEqual(query["AudioStreamIndex"], ["1"])
+        self.assertEqual(query["AudioCodec"], ["aac"])
+        self.assertEqual(query["AllowAudioStreamCopy"], ["false"])
 
     def test_syncplay_endpoints_and_group_list(self):
         with patch.object(self.client.app.state.syncplay, "list_groups", AsyncMock(return_value=[
