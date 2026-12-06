@@ -200,6 +200,11 @@
       'remote.watch_party_leave': 'Leave Party',
       'remote.watch_party_join': 'Join',
       'remote.watch_party_empty': 'No active Jellyfin group',
+      'remote.watch_party_created': 'Watch Party created',
+      'remote.watch_party_joined': 'Joined Watch Party',
+      'remote.watch_party_left': 'Left Watch Party',
+      'remote.watch_party_refreshed': '{count} active group(s)',
+      'remote.watch_party_error': 'Watch Party error: {error}',
       'remote.tv_keyboard': 'TV Keyboard',
       'remote.type_on_tv': 'Type directly on TV…',
       'remote.confirm_sent': 'Confirm sent',
@@ -354,6 +359,11 @@
       'remote.watch_party_leave': 'Quitter la party',
       'remote.watch_party_join': 'Rejoindre',
       'remote.watch_party_empty': 'Aucun salon Jellyfin actif',
+      'remote.watch_party_created': 'Watch Party créée',
+      'remote.watch_party_joined': 'Watch Party rejointe',
+      'remote.watch_party_left': 'Watch Party quittée',
+      'remote.watch_party_refreshed': '{count} salon(s) actif(s)',
+      'remote.watch_party_error': 'Erreur Watch Party : {error}',
       'remote.tv_keyboard': 'Clavier TV',
       'remote.type_on_tv': 'Saisir en direct sur la TV…',
       'remote.confirm_sent': 'Validation envoyée',
@@ -839,6 +849,8 @@
     });
     if (target === 'media') {
       loadCatalog(false);
+    } else if (target === 'home') {
+      refreshSyncPlayGroups(false);
     }
   }
 
@@ -1039,6 +1051,7 @@
     setLanguage(state.config.app?.language || 'en');
     applyConfigLayout();
     renderAll();
+    refreshSyncPlayGroups(false);
   }
 
   function connectWS() {
@@ -1280,16 +1293,69 @@
   }
 
   let _syncplayGroupsCache = [];
-  async function refreshSyncPlayGroups() {
+  let _syncplayBusy = false;
+  let _lastSyncplaySig = '';
+
+  async function refreshSyncPlayGroups(notify = false) {
     if (!state.config.modules?.jellyfin) return;
+    if (notify) {
+      _syncplayBusy = true;
+      renderSyncPlay();
+    }
     try {
       const res = await fetch('/api/jellyfin/syncplay/groups');
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.detail || data.error || `HTTP ${res.status}`;
+        if (notify) showToast(tr('remote.watch_party_error', `Watch Party error: ${msg}`, { error: msg }), true);
+        return;
+      }
       _syncplayGroupsCache = Array.isArray(data.groups) ? data.groups : [];
       if (data.state) state.tv.syncplay = data.state;
+      if (notify) {
+        const count = _syncplayGroupsCache.length;
+        showToast(
+          count > 0
+            ? tr('remote.watch_party_refreshed', `${count} active group(s)`, { count })
+            : tr('remote.watch_party_empty', 'No active Jellyfin group'),
+        );
+      }
+    } catch (err) {
+      if (notify) {
+        const msg = err?.message || 'network';
+        showToast(tr('remote.watch_party_error', `Watch Party error: ${msg}`, { error: msg }), true);
+      }
+    } finally {
+      if (notify) _syncplayBusy = false;
       renderSyncPlay();
-    } catch {}
+    }
+  }
+
+  async function runSyncPlayAction(url, payload, successKey, fallbackSuccess) {
+    if (_syncplayBusy) return;
+    _syncplayBusy = true;
+    renderSyncPlay();
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: payload ? { 'Content-Type': 'application/json' } : {},
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.detail || data.error || `HTTP ${res.status}`;
+        showToast(tr('remote.watch_party_error', `Watch Party error: ${msg}`, { error: msg }), true);
+        return;
+      }
+      if (data.state) state.tv.syncplay = data.state;
+      showToast(tr(successKey, fallbackSuccess));
+    } catch (err) {
+      const msg = err?.message || 'network';
+      showToast(tr('remote.watch_party_error', `Watch Party error: ${msg}`, { error: msg }), true);
+    } finally {
+      _syncplayBusy = false;
+      await refreshSyncPlayGroups(false);
+    }
   }
 
   function renderSyncPlay() {
@@ -1302,73 +1368,95 @@
       return;
     }
     card.classList.remove('hidden');
+
+    if (!body.dataset.spBound) {
+      body.dataset.spBound = '1';
+      body.addEventListener('click', (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest('button') : null;
+        if (!btn || btn.disabled) return;
+        if (btn.id === 'r-sp-create') {
+          runSyncPlayAction(
+            '/api/jellyfin/syncplay/new',
+            { group_name: `${state.config.app?.name || 'TV Hub'} Party` },
+            'remote.watch_party_created',
+            'Watch Party created',
+          );
+        } else if (btn.id === 'r-sp-refresh') {
+          refreshSyncPlayGroups(true);
+        } else if (btn.id === 'r-sp-leave') {
+          runSyncPlayAction(
+            '/api/jellyfin/syncplay/leave',
+            null,
+            'remote.watch_party_left',
+            'Left Watch Party',
+          );
+        } else if (btn.dataset.spJoin) {
+          runSyncPlayAction(
+            '/api/jellyfin/syncplay/join',
+            { group_id: btn.dataset.spJoin },
+            'remote.watch_party_joined',
+            'Joined Watch Party',
+          );
+        }
+      });
+    }
+
     const sp = state.tv.syncplay || {};
     if (badge) {
       badge.textContent = sp.active
         ? `${sp.group_name || 'SyncPlay'} (${(sp.participants || []).length})`
         : 'Off';
     }
+
+    const sig = JSON.stringify({
+      active: Boolean(sp.active),
+      group_id: sp.group_id || '',
+      group_name: sp.group_name || '',
+      participants: sp.participants || [],
+      last_error: sp.last_error || '',
+      busy: _syncplayBusy,
+      groups: _syncplayGroupsCache.map((g) => [g.group_id, g.group_name, (g.participants || []).length, g.state]),
+    });
+    if (sig === _lastSyncplaySig) return;
+    _lastSyncplaySig = sig;
+
+    const dis = _syncplayBusy ? 'disabled' : '';
     if (sp.active) {
       const users = (sp.participants || []).join(', ') || '—';
       body.innerHTML = `
         <div class="r-val" style="padding:4px 2px;font-size:12px;">${esc(users)}</div>
-        <button id="r-sp-leave" class="r-sink-btn" type="button">
+        <button id="r-sp-leave" class="r-sink-btn" type="button" ${dis}>
           <span>${esc(tr('remote.watch_party_leave', 'Leave Party'))}</span>
         </button>
       `;
-      const leaveBtn = $('r-sp-leave');
-      if (leaveBtn) {
-        leaveBtn.onclick = async () => {
-          await fetch('/api/jellyfin/syncplay/leave', { method: 'POST' });
-          await refreshSyncPlayGroups();
-        };
-      }
       return;
     }
 
     const groupsHtml = _syncplayGroupsCache.length
       ? _syncplayGroupsCache.map((g) => `
-          <button class="r-sink-btn" type="button" data-sp-join="${esc(g.group_id)}">
+          <button class="r-sink-btn" type="button" data-sp-join="${esc(g.group_id)}" ${dis}>
             <span>${esc(g.group_name)} (${(g.participants || []).length})</span>
             <span>${esc(tr('remote.watch_party_join', 'Join'))}</span>
           </button>
         `).join('')
       : `<div class="r-val" style="padding:4px 2px;font-size:12px;">${esc(tr('remote.watch_party_empty', 'No active Jellyfin group'))}</div>`;
 
+    const errHtml = sp.last_error
+      ? `<div class="r-val" style="padding:2px;font-size:11px;color:#fca5a5;">${esc(sp.last_error)}</div>`
+      : '';
+
     body.innerHTML = `
       ${groupsHtml}
-      <div style="display:flex;gap:8px;margin-top:6px;">
-        <button id="r-sp-create" class="r-sink-btn" type="button" style="flex:1;">
+      ${errHtml}
+      <div class="r-sp-actions">
+        <button id="r-sp-create" class="r-sink-btn primary" type="button" ${dis}>
           <span>${esc(tr('remote.watch_party_create', 'Create Watch Party'))}</span>
         </button>
-        <button id="r-sp-refresh" class="r-sink-btn" type="button">
+        <button id="r-sp-refresh" class="r-sink-btn" type="button" ${dis}>
           <span>${esc(tr('remote.watch_party_refresh', 'Refresh'))}</span>
         </button>
       </div>
     `;
-    const createBtn = $('r-sp-create');
-    if (createBtn) {
-      createBtn.onclick = async () => {
-        await fetch('/api/jellyfin/syncplay/new', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ group_name: `${state.config.app?.name || 'TV Hub'} Party` }),
-        });
-        await refreshSyncPlayGroups();
-      };
-    }
-    const refBtn = $('r-sp-refresh');
-    if (refBtn) refBtn.onclick = () => refreshSyncPlayGroups();
-    body.querySelectorAll('[data-sp-join]').forEach((btn) => {
-      btn.onclick = async () => {
-        await fetch('/api/jellyfin/syncplay/join', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ group_id: btn.dataset.spJoin }),
-        });
-        await refreshSyncPlayGroups();
-      };
-    });
   }
 
   // =========================================================================

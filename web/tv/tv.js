@@ -479,13 +479,23 @@
       return;
     }
     if (cmd === 'play') {
-      if (state.player.mediaEvents) $('tv-video').play().catch(() => {});
-      else if (!state.player.open && state.music.activeRadio) $('tv-audio').play().catch(() => {});
+      if (state.player.mediaEvents) {
+        const v = $('tv-video');
+        v.play().catch(() => {});
+        relaySyncPlayAction('play', v.currentTime || 0);
+      } else if (!state.player.open && state.music.activeRadio) {
+        $('tv-audio').play().catch(() => {});
+      }
       return;
     }
     if (cmd === 'pause') {
-      if (state.player.mediaEvents) $('tv-video').pause();
-      else if (!state.player.open && state.music.activeRadio) $('tv-audio').pause();
+      if (state.player.mediaEvents) {
+        const v = $('tv-video');
+        v.pause();
+        relaySyncPlayAction('pause', v.currentTime || 0);
+      } else if (!state.player.open && state.music.activeRadio) {
+        $('tv-audio').pause();
+      }
       return;
     }
     if (cmd === 'stop') {
@@ -497,7 +507,9 @@
       const d = Number(data.delta || 0);
       if (state.player.mediaEvents && !state.player.session.is_live) {
         const v = $('tv-video');
-        v.currentTime = Math.max(0, Math.min(v.duration || 99999, v.currentTime + d));
+        const target = Math.max(0, Math.min(v.duration || 99999, v.currentTime + d));
+        v.currentTime = target;
+        relaySyncPlayAction('seek', target);
         wakePlayerOsd();
       }
       return;
@@ -505,7 +517,9 @@
     if (cmd === 'seek') {
       if (state.player.mediaEvents && !state.player.session.is_live) {
         const v = $('tv-video');
-        v.currentTime = Math.max(0, Math.min(v.duration || 99999, Number(data.position || 0)));
+        const target = Math.max(0, Math.min(v.duration || 99999, Number(data.position || 0)));
+        v.currentTime = target;
+        relaySyncPlayAction('seek', target);
         wakePlayerOsd();
       }
       return;
@@ -1556,7 +1570,12 @@
       if (audioIndex !== null) qs.set('audio_index', String(audioIndex));
       if (subtitleIndex !== null) qs.set('subtitle_index', String(subtitleIndex));
       const session = await apiGet(`/api/jellyfin/play/${encodeURIComponent(itemId)}?${qs.toString()}`);
-      if (request === state.player.request) startPlayerWithSession(session, resumeAt);
+      if (request === state.player.request) {
+        startPlayerWithSession(session, resumeAt);
+        if (state.tv?.syncplay?.active && !state.player.syncplayApplying) {
+          relaySyncPlayAction('queue', Number(resumeAt || 0), itemId);
+        }
+      }
     } catch (err) {
       if (request === state.player.request) showToast(t('player.failed'), err.message, 'red', 5);
     }
@@ -1891,13 +1910,17 @@
     ensureFocus();
   }
 
-  function relaySyncPlayAction(action, positionSec) {
+  function relaySyncPlayAction(action, positionSec, itemId = '') {
     if (!state.tv?.syncplay?.active || state.player.syncplayApplying) return;
-    if (state.player.session?.source_type !== 'jellyfin') return;
-    apiPost('/api/jellyfin/syncplay/action', {
+    const sess = state.player.session;
+    const isJellyfin = Boolean(sess && !sess.is_live && !sess.is_youtube);
+    if (action !== 'queue' && !isJellyfin) return;
+    const payload = {
       action,
       position_sec: Number(positionSec || 0),
-    }).catch(() => {});
+    };
+    if (itemId) payload.item_id = String(itemId);
+    apiPost('/api/jellyfin/syncplay/action', payload).catch(() => {});
   }
 
   function togglePlayPause() {

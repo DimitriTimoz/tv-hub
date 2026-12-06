@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -703,6 +704,93 @@ iptv:
             self.assertEqual(len(data["groups"]), 1)
             self.assertEqual(data["groups"][0]["group_name"], "Test Party")
             self.assertFalse(data["state"]["active"])
+
+    def test_syncplay_new_reads_tv_state_and_returns_502_on_error(self):
+        sp = self.client.app.state.syncplay
+        hub = self.client.app.state.hub
+        hub.tv_state["source_type"] = "jellyfin"
+        hub.tv_state["playback_state"] = "playing"
+        hub.tv_state["media_content_id"] = "jf-item-42"
+        hub.tv_state["position"] = 123.5
+
+        mock_create = AsyncMock(return_value={
+            "active": True,
+            "group_id": "grp-42",
+            "group_name": "Salon Party",
+            "participants": ["dimitri"],
+            "is_playing": True,
+            "item_id": "jf-item-42",
+            "last_error": "",
+        })
+        with patch.object(sp, "create_group", mock_create):
+            res = self.client.post("/api/jellyfin/syncplay/new", json={"group_name": "Salon Party"})
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(res.json()["state"]["active"])
+            mock_create.assert_awaited_once_with(
+                "Salon Party",
+                current_item_id="jf-item-42",
+                position_sec=123.5,
+            )
+
+        with patch.object(sp, "create_group", AsyncMock(side_effect=RuntimeError("boom"))):
+            err_res = self.client.post("/api/jellyfin/syncplay/new", json={"group_name": "Salon Party"})
+            self.assertEqual(err_res.status_code, 502)
+            self.assertIn("SyncPlay error: boom", err_res.json()["detail"])
+
+    def test_syncplay_ws_sends_auth_header_and_uses_get_playback_session(self):
+        sp = self.client.app.state.syncplay
+        jf = self.client.app.state.jellyfin
+        hub = self.client.app.state.hub
+        fake_ws = MagicMock()
+        fake_ws.close = AsyncMock()
+        fake_ws.__aiter__ = lambda self_: _async_empty_iter()
+
+        async def _async_empty_iter():
+            if False:
+                yield ""
+
+        async def run_check():
+            with patch.object(jf, "ensure_auth", AsyncMock(return_value=("user-1", "tok-1"))), patch.object(
+                sp, "_declare_capabilities", AsyncMock()
+            ), patch("app.syncplay.websockets.connect", AsyncMock(return_value=fake_ws)) as ws_connect:
+                await sp._ensure_ws()
+                ws_connect.assert_awaited_once()
+                _, kwargs = ws_connect.call_args
+                self.assertEqual(
+                    kwargs["additional_headers"],
+                    {"Authorization": jf._auth_header()},
+                )
+                await sp._stop_ws()
+
+            hub.tv_state["source_type"] = "jellyfin"
+            hub.tv_state["media_content_id"] = "other-item"
+            fake_session = {"item": {"id": "item-99", "name": "Film"}, "stream_url": "/api/jellyfin/direct/item-99"}
+            with patch.object(jf, "get_playback_session", AsyncMock(return_value=fake_session)) as get_sess, patch.object(
+                hub, "broadcast_to_tv", AsyncMock()
+            ) as broadcast, patch.object(hub, "update_tv_state", AsyncMock()):
+                await sp._handle_ws_message({
+                    "MessageType": "SyncPlayGroupUpdate",
+                    "Data": {
+                        "Type": "PlayQueue",
+                        "GroupId": "grp-99",
+                        "Data": {
+                            "GroupName": "Party",
+                            "Participants": ["dimitri"],
+                            "State": "Playing",
+                            "PlayingItemIndex": 0,
+                            "StartPositionTicks": 50_000_000,
+                            "Playlist": [{"ItemId": "item-99", "PlaylistItemId": "pl-1"}],
+                        },
+                    },
+                })
+                get_sess.assert_awaited_once_with("item-99")
+                broadcast.assert_awaited_once()
+                sent_msg = broadcast.call_args[0][0]
+                self.assertEqual(sent_msg["type"], "syncplay_load")
+                self.assertEqual(sent_msg["session"], fake_session)
+                self.assertEqual(sent_msg["position_sec"], 5.0)
+
+        asyncio.run(run_check())
 
 
 if __name__ == "__main__":

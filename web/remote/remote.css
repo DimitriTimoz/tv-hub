@@ -2021,6 +2021,30 @@ input {
   font-weight: 700;
 }
 
+.r-sp-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.r-sp-actions .r-sink-btn {
+  width: auto;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.r-sp-actions .r-sink-btn.primary {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--text-1, #fff);
+}
+
+.r-sink-btn:disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 /* =========================================================================
    TAB 4 : KEYBOARD & AI
    ========================================================================= */

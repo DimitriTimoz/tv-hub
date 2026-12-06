@@ -51,6 +51,12 @@ class SyncPlayManager:
     async def _publish_state(self) -> None:
         await self.hub.update_tv_state({"syncplay": self.get_public_state()})
 
+    def _current_tv_jellyfin_item_id(self) -> str:
+        if self.hub and isinstance(getattr(self.hub, "tv_state", None), dict):
+            if self.hub.tv_state.get("source_type") == "jellyfin":
+                return str(self.hub.tv_state.get("media_content_id") or "")
+        return ""
+
     async def _jf_post(self, path: str, body: dict[str, Any] | None = None) -> Any:
         _, _ = await self.jellyfin.ensure_auth()
         url = f"{self.jellyfin.base_url}{path}"
@@ -58,11 +64,14 @@ class SyncPlayManager:
             "Authorization": self.jellyfin._auth_header(),
             "Accept": "application/json",
         }
-        resp = await self.jellyfin._http.post(url, json=body if body is not None else {}, headers=headers)
+        kwargs: dict[str, Any] = {"headers": headers}
+        if body is not None:
+            kwargs["json"] = body
+        resp = await self.jellyfin._http.post(url, **kwargs)
         if resp.status_code == 401 and not self.jellyfin.api_key:
             await self.jellyfin.ensure_auth(force=True)
             headers["Authorization"] = self.jellyfin._auth_header()
-            resp = await self.jellyfin._http.post(url, json=body if body is not None else {}, headers=headers)
+            resp = await self.jellyfin._http.post(url, **kwargs)
         resp.raise_for_status()
         if not resp.content:
             return {}
@@ -104,15 +113,13 @@ class SyncPlayManager:
                     "PlayableMediaTypes": ["Video"],
                     "SupportedCommands": [
                         "Play",
-                        "Pause",
-                        "Stop",
-                        "Seek",
                         "PlayState",
+                        "PlayMediaSource",
                         "SetAudioStreamIndex",
                         "SetSubtitleStreamIndex",
                     ],
                     "SupportsMediaControl": True,
-                    "SupportsSync": True,
+                    "SupportsPersistentIdentifier": True,
                 },
             )
 
@@ -131,7 +138,30 @@ class SyncPlayManager:
             return
         _, token = await self.jellyfin.ensure_auth()
         url = self._ws_url(token)
-        self._ws = await websockets.connect(url, ping_interval=25, ping_timeout=20)
+        headers = {"Authorization": self.jellyfin._auth_header()}
+        try:
+            self._ws = await websockets.connect(
+                url,
+                additional_headers=headers,
+                ping_interval=25,
+                ping_timeout=20,
+                open_timeout=10,
+            )
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (401, 403) and not self.jellyfin.api_key:
+                _, token = await self.jellyfin.ensure_auth(force=True)
+                url = self._ws_url(token)
+                headers = {"Authorization": self.jellyfin._auth_header()}
+                self._ws = await websockets.connect(
+                    url,
+                    additional_headers=headers,
+                    ping_interval=25,
+                    ping_timeout=20,
+                    open_timeout=10,
+                )
+            else:
+                raise
         await self._declare_capabilities()
         self._ws_task = asyncio.create_task(self._ws_loop())
         self._ping_task = asyncio.create_task(self._keepalive_loop())
@@ -228,9 +258,9 @@ class SyncPlayManager:
                     start_pos = _ticks_to_seconds(gdata.get("StartPositionTicks"))
                     if next_item_id and next_item_id != self._item_id:
                         self._item_id = next_item_id
-                        if self.hub.tv_state.get("item_id") != next_item_id:
+                        if self._current_tv_jellyfin_item_id() != next_item_id:
                             with contextlib.suppress(Exception):
-                                stream_info = await self.jellyfin.get_stream_info(next_item_id)
+                                stream_info = await self.jellyfin.get_playback_session(next_item_id)
                                 await self.hub.broadcast_to_tv({
                                     "type": "syncplay_load",
                                     "session": stream_info,
@@ -277,61 +307,81 @@ class SyncPlayManager:
     ) -> dict[str, Any]:
         async with self._lock:
             self._last_error = ""
-            await self._ensure_ws()
-            name = (group_name or "Salon Watch Party").strip()[:60]
-            await self._jf_post("/SyncPlay/New", {"GroupName": name})
-            self._active = True
-            self._group_name = name
-            # Resolve newly created GroupId
-            groups = await self.list_groups()
-            matched = next((g for g in groups if g["group_name"] == name), groups[-1] if groups else None)
-            if matched:
-                self._group_id = matched["group_id"]
-                self._participants = matched["participants"]
-            if current_item_id:
-                self._item_id = current_item_id
-                with contextlib.suppress(Exception):
-                    await self._jf_post(
-                        "/SyncPlay/SetNewQueue",
-                        {
-                            "PlayingQueue": [current_item_id],
-                            "PlayingItemPosition": 0,
-                            "StartPositionTicks": int(max(0.0, position_sec) * 10_000_000),
-                        },
-                    )
-            await self._publish_state()
-            return self.get_public_state()
+            try:
+                await self._ensure_ws()
+                name = (group_name or "Salon Watch Party").strip()[:60]
+                created = await self._jf_post("/SyncPlay/New", {"GroupName": name})
+                self._group_id = ""
+                self._group_name = name
+                self._participants = []
+                if isinstance(created, dict) and created.get("GroupId"):
+                    self._group_id = str(created["GroupId"])
+                    self._group_name = str(created.get("GroupName") or name)
+                    self._participants = [str(p) for p in (created.get("Participants") or []) if p]
+                if not self._group_id:
+                    groups = await self.list_groups()
+                    matched = next((g for g in groups if g["group_name"] == name), groups[-1] if groups else None)
+                    if matched:
+                        self._group_id = matched["group_id"]
+                        self._group_name = matched["group_name"]
+                        self._participants = matched["participants"]
+                if not self._group_id:
+                    self._active = False
+                    raise RuntimeError("Jellyfin did not return a SyncPlay group")
+                self._active = True
+                if current_item_id:
+                    self._item_id = current_item_id
+                    with contextlib.suppress(Exception):
+                        await self._jf_post(
+                            "/SyncPlay/SetNewQueue",
+                            {
+                                "PlayingQueue": [current_item_id],
+                                "PlayingItemPosition": 0,
+                                "StartPositionTicks": int(max(0.0, position_sec) * 10_000_000),
+                            },
+                        )
+                await self._publish_state()
+                return self.get_public_state()
+            except Exception as exc:
+                self._last_error = str(exc)
+                await self._publish_state()
+                raise
 
     async def join_group(self, group_id: str) -> dict[str, Any]:
         async with self._lock:
             self._last_error = ""
-            await self._ensure_ws()
-            await self._jf_post("/SyncPlay/Join", {"GroupId": group_id})
-            self._active = True
-            self._group_id = group_id
-            groups = await self.list_groups()
-            matched = next((g for g in groups if g["group_id"] == group_id), None)
-            if matched:
-                self._group_name = matched["group_name"]
-                self._participants = matched["participants"]
-                if matched["playing_item_id"] and self.hub.tv_state.get("item_id") != matched["playing_item_id"]:
-                    self._item_id = matched["playing_item_id"]
-                    with contextlib.suppress(Exception):
-                        stream_info = await self.jellyfin.get_stream_info(matched["playing_item_id"])
-                        await self.hub.broadcast_to_tv({
-                            "type": "syncplay_load",
-                            "session": stream_info,
-                            "position_sec": 0.0,
-                            "is_playing": matched["state"].lower() == "playing",
-                        })
-            await self._publish_state()
-            return self.get_public_state()
+            try:
+                await self._ensure_ws()
+                await self._jf_post("/SyncPlay/Join", {"GroupId": group_id})
+                self._active = True
+                self._group_id = group_id
+                groups = await self.list_groups()
+                matched = next((g for g in groups if g["group_id"] == group_id), None)
+                if matched:
+                    self._group_name = matched["group_name"]
+                    self._participants = matched["participants"]
+                    if matched["playing_item_id"] and self._current_tv_jellyfin_item_id() != matched["playing_item_id"]:
+                        self._item_id = matched["playing_item_id"]
+                        with contextlib.suppress(Exception):
+                            stream_info = await self.jellyfin.get_playback_session(matched["playing_item_id"])
+                            await self.hub.broadcast_to_tv({
+                                "type": "syncplay_load",
+                                "session": stream_info,
+                                "position_sec": 0.0,
+                                "is_playing": matched["state"].lower() == "playing",
+                            })
+                await self._publish_state()
+                return self.get_public_state()
+            except Exception as exc:
+                self._last_error = str(exc)
+                await self._publish_state()
+                raise
 
     async def leave_group(self) -> dict[str, Any]:
         async with self._lock:
             if self._active:
                 with contextlib.suppress(Exception):
-                    await self._jf_post("/SyncPlay/Leave", {})
+                    await self._jf_post("/SyncPlay/Leave")
             self._active = False
             self._group_id = ""
             self._group_name = ""
@@ -339,6 +389,7 @@ class SyncPlayManager:
             self._is_playing = False
             self._item_id = ""
             self._playlist_item_id = ""
+            self._last_error = ""
             await self._stop_ws()
             await self._publish_state()
             return self.get_public_state()
@@ -353,37 +404,42 @@ class SyncPlayManager:
             return self.get_public_state()
         act = action.strip().lower()
         ticks = int(max(0.0, position_sec) * 10_000_000)
-        if act == "play":
-            await self._jf_post("/SyncPlay/Unpause", {})
-            self._is_playing = True
-        elif act == "pause":
-            await self._jf_post("/SyncPlay/Pause", {})
-            self._is_playing = False
-        elif act == "seek":
-            await self._jf_post("/SyncPlay/Seek", {"PositionTicks": ticks})
-        elif act == "stop":
-            await self._jf_post("/SyncPlay/Stop", {})
-            self._is_playing = False
-        elif act == "queue" and item_id:
-            self._item_id = item_id
-            await self._jf_post(
-                "/SyncPlay/SetNewQueue",
-                {
-                    "PlayingQueue": [item_id],
-                    "PlayingItemPosition": 0,
-                    "StartPositionTicks": ticks,
-                },
-            )
-        elif act == "ready":
-            await self._jf_post(
-                "/SyncPlay/Ready",
-                {
-                    "When": _iso_utc_now(),
-                    "PositionTicks": ticks,
-                    "IsPlaying": self._is_playing,
-                    "PlaylistItemId": self._playlist_item_id or "00000000-0000-0000-0000-000000000000",
-                },
-            )
+        try:
+            if act == "play":
+                await self._jf_post("/SyncPlay/Unpause")
+                self._is_playing = True
+            elif act == "pause":
+                await self._jf_post("/SyncPlay/Pause")
+                self._is_playing = False
+            elif act == "seek":
+                await self._jf_post("/SyncPlay/Seek", {"PositionTicks": ticks})
+            elif act == "stop":
+                await self._jf_post("/SyncPlay/Stop")
+                self._is_playing = False
+            elif act == "queue" and item_id:
+                self._item_id = item_id
+                await self._jf_post(
+                    "/SyncPlay/SetNewQueue",
+                    {
+                        "PlayingQueue": [item_id],
+                        "PlayingItemPosition": 0,
+                        "StartPositionTicks": ticks,
+                    },
+                )
+            elif act == "ready":
+                await self._jf_post(
+                    "/SyncPlay/Ready",
+                    {
+                        "When": _iso_utc_now(),
+                        "PositionTicks": ticks,
+                        "IsPlaying": self._is_playing,
+                        "PlaylistItemId": self._playlist_item_id or "00000000-0000-0000-0000-000000000000",
+                    },
+                )
+        except Exception as exc:
+            self._last_error = str(exc)
+            await self._publish_state()
+            raise
         await self._publish_state()
         return self.get_public_state()
 

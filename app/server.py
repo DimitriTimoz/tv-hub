@@ -824,30 +824,43 @@ async def api_syncplay_groups():
 async def api_syncplay_new(req: SyncPlayNewReq):
     sp: SyncPlayManager = app.state.syncplay
     hub: BridgeHub = app.state.hub
-    cur_item = str(hub.tv_state.get("item_id") or "")
-    cur_pos = float(hub.tv_state.get("position_sec") or 0.0)
-    state = await sp.create_group(req.group_name, current_item_id=cur_item, position_sec=cur_pos)
+    is_jf = hub.tv_state.get("source_type") == "jellyfin" and hub.tv_state.get("playback_state") in ("playing", "paused")
+    cur_item = str(hub.tv_state.get("media_content_id") or "") if is_jf else ""
+    cur_pos = float(hub.tv_state.get("position") or 0.0) if is_jf else 0.0
+    try:
+        state = await sp.create_group(req.group_name, current_item_id=cur_item, position_sec=cur_pos)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SyncPlay error: {exc}") from exc
     return {"ok": True, "state": state}
 
 
 @app.post("/api/jellyfin/syncplay/join", dependencies=[_requires_module("jellyfin")])
 async def api_syncplay_join(req: SyncPlayJoinReq):
     sp: SyncPlayManager = app.state.syncplay
-    state = await sp.join_group(req.group_id)
+    try:
+        state = await sp.join_group(req.group_id)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SyncPlay error: {exc}") from exc
     return {"ok": True, "state": state}
 
 
 @app.post("/api/jellyfin/syncplay/leave", dependencies=[_requires_module("jellyfin")])
 async def api_syncplay_leave():
     sp: SyncPlayManager = app.state.syncplay
-    state = await sp.leave_group()
+    try:
+        state = await sp.leave_group()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SyncPlay error: {exc}") from exc
     return {"ok": True, "state": state}
 
 
 @app.post("/api/jellyfin/syncplay/action", dependencies=[_requires_module("jellyfin")])
 async def api_syncplay_action(req: SyncPlayActionReq):
     sp: SyncPlayManager = app.state.syncplay
-    state = await sp.send_action(req.action, position_sec=req.position_sec, item_id=req.item_id)
+    try:
+        state = await sp.send_action(req.action, position_sec=req.position_sec, item_id=req.item_id)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SyncPlay error: {exc}") from exc
     return {"ok": True, "state": state}
 
 
