@@ -81,10 +81,10 @@
     const art = $('r-np-art');
     if (tv.artwork_url) {
       art.style.backgroundImage = `url('${tv.artwork_url}')`;
-      art.textContent = '';
+      art.innerHTML = '';
     } else {
       art.style.backgroundImage = '';
-      art.textContent = tv.source_type === 'radio' ? '🎵' : '📺';
+      art.innerHTML = ico(tv.source_type === 'radio' ? 'music' : 'tv', 'ico-lg');
     }
 
     const dur = Number(tv.duration || 0);
@@ -254,19 +254,19 @@
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
       $('r-text-input').focus();
-      $('r-text-input').placeholder = 'Tapez votre demande IA puis cliquez ✨ IA';
+      $('r-text-input').placeholder = 'Tapez votre demande IA puis cliquez IA';
       return;
     }
     const rec = new SR();
     rec.lang = 'fr-FR';
     rec.interimResults = false;
-    $('r-mic-btn').textContent = '🎙️ Écoute…';
+    $('r-mic-btn').innerHTML = `${ico('mic')} Écoute…`;
     rec.onresult = (ev) => {
       const txt = ev.results[0][0].transcript;
       $('r-text-input').value = txt;
       askAI(txt);
     };
-    rec.onend = () => { $('r-mic-btn').textContent = '🎙️ IA Maison'; };
+    rec.onend = () => { $('r-mic-btn').innerHTML = `${ico('mic')} IA Maison`; };
     rec.start();
   };
 

@@ -661,16 +661,16 @@
         <div class="hero-badges">
           <span class="badge-glass accent">${item.type === 'Series' ? 'SÉRIE' : 'FILM'}</span>
           ${item.year ? `<span class="badge-glass">${item.year}</span>` : ''}
-          ${item.rating ? `<span class="badge-glass">★ ${item.rating}</span>` : ''}
+          ${item.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${item.rating}</span>` : ''}
           ${item.runtime_minutes ? `<span class="badge-glass">${item.runtime_minutes} min</span>` : ''}
           ${(item.genres || []).slice(0, 2).map((g) => `<span class="badge-glass">${esc(g)}</span>`).join('')}
         </div>
         <h1 class="hero-title">${esc(item.name)}</h1>
         <p class="hero-overview">${esc(item.overview || 'Disponible dans votre bibliothèque Jellyfin 1080p.')}</p>
         <div class="hero-actions">
-          <button class="glass-btn primary" data-focus id="hero-play-btn">${isResume ? '▶ Reprendre' : '▶ Regarder'}</button>
+          <button class="glass-btn primary" data-focus id="hero-play-btn">${ico('play', 'ico-sm')} ${isResume ? 'Reprendre' : 'Regarder'}</button>
           <button class="glass-btn" data-focus id="hero-info-btn">Infos &amp; Pistes</button>
-          <button class="glass-btn purple" data-focus id="hero-ai-btn">✨ Que regarder ?</button>
+          <button class="glass-btn purple" data-focus id="hero-ai-btn">${ico('sparkles', 'ico-sm')} Que regarder ?</button>
         </div>
       `;
       $('hero-play-btn').onclick = () => playJellyfinItem(item.id);
@@ -682,9 +682,15 @@
 
   function renderPosterCard(item) {
     const img = item.poster_url || item.series_poster_url || item.backdrop_url || '';
-    const sub = item.type === 'Episode'
-      ? `${item.series_name || ''} · S${String(item.season_number || 1).padStart(2, '0')}E${String(item.episode_number || 1).padStart(2, '0')}`
-      : [item.year, item.rating ? `★ ${item.rating}` : ''].filter(Boolean).join(' · ');
+    let subHtml = '';
+    if (item.type === 'Episode') {
+      subHtml = esc(`${item.series_name || ''} · S${String(item.season_number || 1).padStart(2, '0')}E${String(item.episode_number || 1).padStart(2, '0')}`);
+    } else {
+      const parts = [];
+      if (item.year) parts.push(`<span>${esc(item.year)}</span>`);
+      if (item.rating) parts.push(`<span class="meta-rating">${ico('star', 'ico-star')} ${esc(item.rating)}</span>`);
+      subHtml = parts.join('<span>·</span>') || '<span>Jellyfin</span>';
+    }
     const pct = item.played_percentage || 0;
     return `
       <button class="poster-card" data-focus data-item-id="${esc(item.id)}">
@@ -695,7 +701,7 @@
           ${pct > 1 && pct < 96 ? `<div class="poster-progress"><span style="width:${pct}%"></span></div>` : ''}
         </div>
         <div class="poster-title">${esc(item.name)}</div>
-        <div class="poster-meta">${esc(sub || 'Jellyfin')}</div>
+        <div class="poster-meta">${subHtml}</div>
       </button>
     `;
   }
@@ -706,17 +712,16 @@
     const heroes = h.hero || [];
     const resume = [...(h.resume || []), ...(h.next_up || [])].slice(0, 12);
 
-    const svg = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
     const dockItems = [
-      { id: 'livetv', label: 'TV Direct', accent: '#f87171', glow: 'rgba(239, 68, 68, 0.35)', icon: svg('<rect x="2" y="7" width="20" height="14" rx="2.5"/><polyline points="17 2 12 7 7 2"/><circle cx="17" cy="14" r="1.2" fill="currentColor" stroke="none"/>') },
-      { id: 'cinema', label: 'Cinéma', accent: '#c084fc', glow: 'rgba(168, 85, 247, 0.35)', icon: svg('<rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="7" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="17" y2="20"/><line x1="3" y1="9.5" x2="7" y2="9.5"/><line x1="3" y1="14.5" x2="7" y2="14.5"/><line x1="17" y1="9.5" x2="21" y2="9.5"/><line x1="17" y1="14.5" x2="21" y2="14.5"/>') },
-      { id: 'music', label: 'Musique', accent: '#f472b6', glow: 'rgba(236, 72, 153, 0.35)', icon: svg('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>') },
-      { id: 'photos', label: 'Photos', accent: '#38bdf8', glow: 'rgba(56, 189, 248, 0.35)', icon: svg('<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5.2-5.2a1.5 1.5 0 0 0-2.1 0L7 17.5"/>') },
-      { id: 'gaming', label: 'Jeux RTX', accent: '#4ade80', glow: 'rgba(34, 197, 94, 0.35)', icon: svg('<rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6.5" y1="12" x2="10.5" y2="12"/><line x1="8.5" y1="10" x2="8.5" y2="14"/><circle cx="15.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="17.5" cy="13.5" r="1" fill="currentColor" stroke="none"/>') },
-      { id: 'maison', label: 'Maison HA', accent: '#2dd4bf', glow: 'rgba(45, 212, 191, 0.35)', icon: svg('<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/><path d="M9.5 21v-6a2.5 2.5 0 0 1 5 0v6"/>') },
-      { id: 'camera', label: 'Caméra', accent: '#fb7185', glow: 'rgba(239, 68, 68, 0.35)', icon: svg('<path d="M15 10l5-3v10l-5-3z"/><rect x="3" y="6.5" width="12" height="11" rx="2.5"/>') },
-      { id: 'youtube', label: 'YouTube', accent: '#fb923c', glow: 'rgba(249, 115, 22, 0.35)', icon: svg('<rect x="2.5" y="5.5" width="19" height="13" rx="3.5"/><polygon points="10 9.5 16 12 10 14.5" fill="currentColor" stroke="none"/>') },
-      { id: 'airplay', label: 'AirPlay', accent: '#60a5fa', glow: 'rgba(59, 130, 246, 0.35)', icon: svg('<path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><polygon points="12 14 17 20 7 20" fill="currentColor" stroke="none"/>') },
+      { id: 'livetv', label: 'TV Direct', accent: '#f87171', glow: 'rgba(239, 68, 68, 0.35)', icon: ico('tv') },
+      { id: 'cinema', label: 'Cinéma', accent: '#c084fc', glow: 'rgba(168, 85, 247, 0.35)', icon: ico('film') },
+      { id: 'music', label: 'Musique', accent: '#f472b6', glow: 'rgba(236, 72, 153, 0.35)', icon: ico('music') },
+      { id: 'photos', label: 'Photos', accent: '#38bdf8', glow: 'rgba(56, 189, 248, 0.35)', icon: ico('image') },
+      { id: 'gaming', label: 'Jeux RTX', accent: '#4ade80', glow: 'rgba(34, 197, 94, 0.35)', icon: ico('gamepad') },
+      { id: 'maison', label: 'Maison HA', accent: '#2dd4bf', glow: 'rgba(45, 212, 191, 0.35)', icon: ico('home') },
+      { id: 'camera', label: 'Caméra', accent: '#fb7185', glow: 'rgba(239, 68, 68, 0.35)', icon: ico('camera') },
+      { id: 'youtube', label: 'YouTube', accent: '#fb923c', glow: 'rgba(249, 115, 22, 0.35)', icon: ico('youtube') },
+      { id: 'airplay', label: 'AirPlay', accent: '#60a5fa', glow: 'rgba(59, 130, 246, 0.35)', icon: ico('airplay') },
     ];
 
     $('view-home').innerHTML = `
@@ -788,12 +793,12 @@
     const host = $('home-scenes-strip');
     if (!host) return;
     const scenes = [
-      { id: 'scene.cinema', label: '🎬 Cinéma', act: () => callHA('script', 'routine_cinema', {}) },
-      { id: 'scene.detente_du_soir', label: '🛋️ Détente', act: () => callHA('script', 'routine_detente', {}) },
-      { id: 'scene.apero_chaleureux', label: '🍷 Apéro', act: () => callHA('scene', 'turn_on', { entity_id: 'scene.apero_chaleureux' }) },
-      { id: 'scene.aurore_boreale', label: '🌌 Aurore', act: () => callHA('scene', 'turn_on', { entity_id: 'scene.aurore_boreale' }) },
-      { id: 'scene.neon', label: '⚡ Néon', act: () => callHA('scene', 'turn_on', { entity_id: 'scene.neon' }) },
-      { id: 'scene.lecture', label: '📖 Lecture', act: () => callHA('scene', 'turn_on', { entity_id: 'scene.lecture' }) },
+      { id: 'scene.cinema', label: `${ico('film', 'ico-sm')} Cinéma`, act: () => callHA('script', 'routine_cinema', {}) },
+      { id: 'scene.detente_du_soir', label: `${ico('sofa', 'ico-sm')} Détente`, act: () => callHA('script', 'routine_detente', {}) },
+      { id: 'scene.apero_chaleureux', label: `${ico('wine', 'ico-sm')} Apéro`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.apero_chaleureux' }) },
+      { id: 'scene.aurore_boreale', label: `${ico('sparkles', 'ico-sm')} Aurore`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.aurore_boreale' }) },
+      { id: 'scene.neon', label: `${ico('zap', 'ico-sm')} Néon`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.neon' }) },
+      { id: 'scene.lecture', label: `${ico('book', 'ico-sm')} Lecture`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.lecture' }) },
     ];
     const salonOn = haState('light.lampe', 'off') === 'on';
     host.innerHTML = `
@@ -949,9 +954,9 @@
           const active = !c.seerrMode && c.mediaType === f.type && c.filterMode === f.mode && !c.genre;
           return `<button class="glass-btn sm ${active ? 'active' : ''}" data-focus data-cfilter="${idx}">${f.label}</button>`;
         }).join('')}
-        <button id="cinema-seerr-btn" class="glass-btn sm ${c.seerrMode ? 'teal' : ''}" data-focus>🌍 Découvrir (Seerr)</button>
+        <button id="cinema-seerr-btn" class="glass-btn sm ${c.seerrMode ? 'teal' : ''}" data-focus>${ico('globe', 'ico-sm')} Découvrir (Seerr)</button>
         <input id="cinema-search-input" class="search-input" data-focus type="text" placeholder="Rechercher un film ou une série…" value="${esc(c.query)}" />
-        <button id="cinema-ai-btn" class="glass-btn sm purple" data-focus>${c.aiLoading ? '⏳ Qwen3.5 réfléchit…' : '✨ Que regarder ? (IA)'}</button>
+        <button id="cinema-ai-btn" class="glass-btn sm purple" data-focus>${c.aiLoading ? `${ico('loader', 'ico-sm ico-spin')} Qwen3.5 réfléchit…` : `${ico('sparkles', 'ico-sm')} Que regarder ? (IA)`}</button>
       </div>
 
       ${!c.seerrMode && c.genres.length ? `
@@ -966,7 +971,7 @@
       ${c.seerrMode ? `
         <div class="section-block">
           <div class="section-header">
-            <h2 class="section-title">🌍 Découvrir &amp; Demander · Seerr</h2>
+            <h2 class="section-title">${ico('globe')} Découvrir &amp; Demander · Seerr</h2>
             <span class="section-sub">${c.seerrData?.initialized ? 'Connecté à seerr.timoz.fr' : 'Configurer sur https://seerr.timoz.fr'}</span>
           </div>
           ${!c.seerrData ? '<div class="glass-card">Chargement Seerr…</div>' : (
@@ -984,7 +989,7 @@
                       <span class="poster-badge">${s.status >= 4 ? 'Dispo' : (s.status >= 2 ? 'Demandé' : 'Demander')}</span>
                     </div>
                     <div class="poster-title">${esc(s.title)}</div>
-                    <div class="poster-meta">${esc(s.year)} ${s.rating ? `· ★ ${s.rating}` : ''}</div>
+                    <div class="poster-meta"><span>${esc(s.year)}</span> ${s.rating ? `<span>·</span><span class="meta-rating">${ico('star', 'ico-star')} ${esc(s.rating)}</span>` : ''}</div>
                   </button>
                 `).join('')}
               </div>
@@ -996,7 +1001,7 @@
       ${!c.seerrMode && c.aiPicks && c.aiPicks.picks?.length ? `
         <div class="section-block">
           <div class="section-header">
-            <h2 class="section-title">✨ Suggestions Qwen3.5 pour ce soir</h2>
+            <h2 class="section-title">${ico('sparkles')} Suggestions Qwen3.5 pour ce soir</h2>
             <span class="section-sub">Sélection locale dans votre catalogue Jellyfin</span>
           </div>
           <div class="grid-3">
@@ -1094,9 +1099,9 @@
     const d = state.detailItem;
     if (!d) return;
     const playTarget = d.recommended_episode ? d.recommended_episode.id : d.id;
-    const resumeLabel = d.recommended_episode
-      ? `▶ S${String(d.recommended_episode.season_number || 1).padStart(2, '0')}E${String(d.recommended_episode.episode_number || 1).padStart(2, '0')} · ${d.recommended_episode.name}`
-      : (d.position_seconds > 20 ? `▶ Reprendre (${fmtDur(d.position_seconds)})` : '▶ Regarder');
+    const resumeHtml = d.recommended_episode
+      ? `${ico('play', 'ico-sm')} ${esc(`S${String(d.recommended_episode.season_number || 1).padStart(2, '0')}E${String(d.recommended_episode.episode_number || 1).padStart(2, '0')} · ${d.recommended_episode.name}`)}`
+      : (d.position_seconds > 20 ? `${ico('play', 'ico-sm')} ${esc(`Reprendre (${fmtDur(d.position_seconds)})`)}` : `${ico('play', 'ico-sm')} Regarder`);
 
     const seasonsHtml = (d.seasons || []).map((s) => `
       <div class="section-block">
@@ -1119,10 +1124,10 @@
 
     $('detail-modal').innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <button class="glass-btn" data-focus id="detail-back">← Retour</button>
+        <button class="glass-btn" data-focus id="detail-back">${ico('arrow-left', 'ico-sm')} Retour</button>
         <div style="display:flex; gap:10px;">
-          ${(d.audio_tracks || []).slice(0, 2).map((a) => `<span class="badge-glass">🔊 ${esc(a.title)}</span>`).join('')}
-          ${(d.subtitle_tracks || []).length ? `<span class="badge-glass">💬 ${d.subtitle_tracks.length} sous-titres</span>` : ''}
+          ${(d.audio_tracks || []).slice(0, 2).map((a) => `<span class="badge-glass">${ico('volume-2', 'ico-sm')} ${esc(a.title)}</span>`).join('')}
+          ${(d.subtitle_tracks || []).length ? `<span class="badge-glass">${ico('captions', 'ico-sm')} ${d.subtitle_tracks.length} sous-titres</span>` : ''}
         </div>
       </div>
 
@@ -1132,7 +1137,7 @@
           <div class="hero-badges">
             <span class="badge-glass accent">${d.type === 'Series' ? 'SÉRIE' : 'FILM'}</span>
             ${d.year ? `<span class="badge-glass">${d.year}</span>` : ''}
-            ${d.rating ? `<span class="badge-glass">★ ${d.rating}</span>` : ''}
+            ${d.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${d.rating}</span>` : ''}
             ${d.runtime_minutes ? `<span class="badge-glass">${d.runtime_minutes} min</span>` : ''}
             ${(d.genres || []).slice(0, 3).map((g) => `<span class="badge-glass">${esc(g)}</span>`).join('')}
           </div>
@@ -1140,8 +1145,8 @@
           <p class="hero-overview" style="-webkit-line-clamp:5;">${esc(d.overview || '')}</p>
           ${d.people?.length ? `<div class="poster-meta" style="font-size:15px;">Avec : ${d.people.slice(0, 5).map((p) => esc(p.name)).join(' · ')}</div>` : ''}
           <div class="hero-actions">
-            <button class="glass-btn primary" data-focus id="detail-play">${esc(resumeLabel)}</button>
-            <button class="glass-btn teal" data-focus id="detail-play-cinema">🎬 Soirée Cinéma (Lumières + Film)</button>
+            <button class="glass-btn primary" data-focus id="detail-play">${resumeHtml}</button>
+            <button class="glass-btn teal" data-focus id="detail-play-cinema">${ico('film', 'ico-sm')} Soirée Cinéma (Lumières + Film)</button>
           </div>
         </div>
       </div>
@@ -1641,9 +1646,9 @@
             <h1 class="hero-title" style="margin-top:12px;">${esc(active.name)}</h1>
             <p class="hero-overview" style="margin-top:8px;">${esc(active.subtitle)} · ${esc(active.genre || '')}</p>
             <div class="hero-actions" style="margin-top:20px;">
-              <button class="glass-btn primary" data-focus id="music-toggle-btn">${$('tv-audio').paused ? '▶ Reprendre' : '⏸ Pause'}</button>
-              <button class="glass-btn" data-focus id="music-stop-btn">⏹ Arrêter</button>
-              <button class="glass-btn teal" data-focus id="music-photos-btn">🖼️ Lancer Souvenirs en fond</button>
+              <button class="glass-btn primary" data-focus id="music-toggle-btn">${$('tv-audio').paused ? `${ico('play', 'ico-sm')} Reprendre` : `${ico('pause', 'ico-sm')} Pause`}</button>
+              <button class="glass-btn" data-focus id="music-stop-btn">${ico('stop', 'ico-sm')} Arrêter</button>
+              <button class="glass-btn teal" data-focus id="music-photos-btn">${ico('image', 'ico-sm')} Lancer Souvenirs en fond</button>
             </div>
           </div>
         </div>
@@ -1679,9 +1684,9 @@
               <div class="glass-card-sub">${pl.available ? (pl.title ? `${esc(pl.title)} — ${esc(pl.artist)}` : `Prêt (${esc(pl.state)})`) : 'Actuellement hors ligne'}</div>
               ${pl.available ? `
                 <div class="toolbar" style="margin-top:14px;">
-                  <button class="glass-btn sm" data-focus data-ma-cmd="previous" data-ma-id="${esc(pl.player_id)}">⏮</button>
-                  <button class="glass-btn sm primary" data-focus data-ma-cmd="play_pause" data-ma-id="${esc(pl.player_id)}">⏯</button>
-                  <button class="glass-btn sm" data-focus data-ma-cmd="next" data-ma-id="${esc(pl.player_id)}">⏭</button>
+                  <button class="glass-btn sm" data-focus data-ma-cmd="previous" data-ma-id="${esc(pl.player_id)}">${ico('skip-back', 'ico-sm')}</button>
+                  <button class="glass-btn sm primary" data-focus data-ma-cmd="play_pause" data-ma-id="${esc(pl.player_id)}">${ico('play-pause', 'ico-sm')}</button>
+                  <button class="glass-btn sm" data-focus data-ma-cmd="next" data-ma-id="${esc(pl.player_id)}">${ico('skip-forward', 'ico-sm')}</button>
                 </div>
               ` : ''}
             </div>
@@ -1720,8 +1725,8 @@
           <div class="glass-card-sub">${state.photos.albums.length} albums · Diaporama plein écran Ken Burns &amp; Immich Kiosk</div>
         </div>
         <div class="toolbar">
-          <button class="glass-btn primary" data-focus id="photos-start-memories">✨ Diaporama Souvenirs</button>
-          <button class="glass-btn teal" data-focus id="photos-open-kiosk">🖼️ Immich Kiosk</button>
+          <button class="glass-btn primary" data-focus id="photos-start-memories">${ico('sparkles', 'ico-sm')} Diaporama Souvenirs</button>
+          <button class="glass-btn teal" data-focus id="photos-open-kiosk">${ico('image', 'ico-sm')} Immich Kiosk</button>
         </div>
       </div>
 
@@ -1831,16 +1836,16 @@
         <h1 class="hero-title">Kyber Gaming · Console Salon RTX 4060</h1>
         <p class="hero-overview">Jouez en 1080p60 ultra-faible latence depuis votre PC Ryzen (Steam Big Picture, Heroic, Émulateurs) directement sur la TV Toshiba avec vos manettes Bluetooth ou depuis la télécommande.</p>
         <div class="toolbar" style="margin-top:8px;">
-          <button class="glass-btn primary" data-focus id="kyber-launch-btn">${state.gaming.busy ? '⏳ Démarrage de Kyber Gaming…' : '🎮 Démarrer &amp; Jouer plein écran'}</button>
-          ${st.running ? '<button class="glass-btn" data-focus id="kyber-stop-btn">⏹ Éteindre Kyber (libérer GPU)</button>' : ''}
-          <button class="glass-btn teal" data-focus id="kyber-refresh-btn">🔄 Actualiser l’état</button>
+          <button class="glass-btn primary" data-focus id="kyber-launch-btn">${state.gaming.busy ? `${ico('loader', 'ico-sm ico-spin')} Démarrage de Kyber Gaming…` : `${ico('gamepad', 'ico-sm')} Démarrer &amp; Jouer plein écran`}</button>
+          ${st.running ? `<button class="glass-btn" data-focus id="kyber-stop-btn">${ico('stop', 'ico-sm')} Éteindre Kyber (libérer GPU)</button>` : ''}
+          <button class="glass-btn teal" data-focus id="kyber-refresh-btn">${ico('refresh', 'ico-sm')} Actualiser l’état</button>
         </div>
       </div>
 
       <div class="grid-3">
         <div class="glass-card">
           <div class="cc-section-title">Flux WebTransport &amp; VA-API</div>
-          <div class="glass-card-title" style="margin-top:8px;">Ryzen → NUC LAN 1 Gbps</div>
+          <div class="glass-card-title" style="margin-top:8px;">Ryzen vers NUC · LAN 1 Gbps</div>
           <div class="glass-card-sub">Latence réseau &lt; 1 ms, décodage matériel Intel JasperLake sur la TV.</div>
         </div>
         <div class="glass-card">
@@ -1909,14 +1914,14 @@
     const powerW = haState('sensor.energie_puissance_totale', '—');
 
     const scenes = [
-      { id: 'scene.cinema', label: '🎬 Cinéma' },
-      { id: 'scene.detente_du_soir', label: '🛋️ Détente' },
-      { id: 'scene.apero_chaleureux', label: '🍷 Apéro' },
-      { id: 'scene.aurore_boreale', label: '🌌 Aurore' },
-      { id: 'scene.neon', label: '⚡ Néon' },
-      { id: 'scene.lagon', label: '🌊 Lagon' },
-      { id: 'scene.bougie', label: '🕯️ Bougie' },
-      { id: 'scene.lecture', label: '📖 Lecture' },
+      { id: 'scene.cinema', label: `${ico('film', 'ico-sm')} Cinéma` },
+      { id: 'scene.detente_du_soir', label: `${ico('sofa', 'ico-sm')} Détente` },
+      { id: 'scene.apero_chaleureux', label: `${ico('wine', 'ico-sm')} Apéro` },
+      { id: 'scene.aurore_boreale', label: `${ico('sparkles', 'ico-sm')} Aurore` },
+      { id: 'scene.neon', label: `${ico('zap', 'ico-sm')} Néon` },
+      { id: 'scene.lagon', label: `${ico('waves', 'ico-sm')} Lagon` },
+      { id: 'scene.bougie', label: `${ico('flame', 'ico-sm')} Bougie` },
+      { id: 'scene.lecture', label: `${ico('book', 'ico-sm')} Lecture` },
     ];
 
     $('view-maison').innerHTML = `
@@ -1925,10 +1930,10 @@
           <div class="cc-section-title">Lumières · Salon &amp; Chambre</div>
           <div class="glass-card-title" style="margin-top:8px;">Salon : ${salonOn ? `${salonBri}%` : 'Éteint'} · Chambre : ${chambreOn ? `${chambreBri}%` : 'Éteinte'}</div>
           <div class="toolbar" style="margin-top:14px;">
-            <button class="glass-btn sm ${salonOn ? 'primary' : ''}" data-focus id="ha-toggle-salon">💡 Salon</button>
+            <button class="glass-btn sm ${salonOn ? 'primary' : ''}" data-focus id="ha-toggle-salon">${ico('lightbulb', 'ico-sm')} Salon</button>
             <button class="glass-btn sm" data-focus id="ha-salon-25">25%</button>
             <button class="glass-btn sm" data-focus id="ha-salon-65">65%</button>
-            <button class="glass-btn sm ${chambreOn ? 'primary' : ''}" data-focus id="ha-toggle-chambre">🛏️ Chambre</button>
+            <button class="glass-btn sm ${chambreOn ? 'primary' : ''}" data-focus id="ha-toggle-chambre">${ico('bed', 'ico-sm')} Chambre</button>
           </div>
         </div>
 
@@ -1948,8 +1953,8 @@
           <div class="glass-card-title" style="margin-top:8px;">Forme ${esc(scoreForme)}/100 · Battery ${esc(bodyBat)}%</div>
           <div class="glass-card-sub" style="margin-top:6px;">Homelab : ${esc(homelabHealth)} (${esc(homelabOnline)}/10) · Puissance : ${esc(powerW)} W</div>
           <div class="toolbar" style="margin-top:12px;">
-            <button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="ha-privacy-btn">${privacyOn ? '🙈 Vie Privée ON' : '👁️ Vie Privée OFF'}</button>
-            <button class="glass-btn sm ${survOn ? 'teal' : ''}" data-focus id="ha-surv-btn">${survOn ? '🛡️ Surveillance ON' : 'Surveillance OFF'}</button>
+            <button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="ha-privacy-btn">${privacyOn ? `${ico('eye-off', 'ico-sm')} Vie Privée ON` : `${ico('eye', 'ico-sm')} Vie Privée OFF`}</button>
+            <button class="glass-btn sm ${survOn ? 'teal' : ''}" data-focus id="ha-surv-btn">${ico('shield', 'ico-sm')} ${survOn ? 'Surveillance ON' : 'Surveillance OFF'}</button>
           </div>
         </div>
       </div>
@@ -1958,8 +1963,8 @@
         <div class="cc-section-title">Ambiances &amp; Animations Hue</div>
         <div class="toolbar" style="margin-top:12px;">
           ${scenes.map((s) => `<button class="glass-btn sm" data-focus data-scene="${esc(s.id)}">${s.label}</button>`).join('')}
-          <button class="glass-btn sm purple" data-focus id="ha-anim-aurora">✨ Animation Aurore</button>
-          <button class="glass-btn sm" data-focus id="ha-lights-off">🌙 Tout éteindre</button>
+          <button class="glass-btn sm purple" data-focus id="ha-anim-aurora">${ico('sparkles', 'ico-sm')} Animation Aurore</button>
+          <button class="glass-btn sm" data-focus id="ha-lights-off">${ico('moon', 'ico-sm')} Tout éteindre</button>
         </div>
       </div>
 
@@ -1968,9 +1973,9 @@
           <div class="cc-section-title">Briefing IA Quotidien &amp; Agenda</div>
           <div class="glass-card-title" style="margin-top:8px;">${esc(briefing)}</div>
           <div class="glass-card-sub" style="margin-top:8px; line-height:1.5;">${esc(briefingRes)}</div>
-          <div class="glass-card-sub" style="margin-top:12px; color:#99f6e4;">📅 ${esc(nextEvent)} · ⏰ ${esc(nextAlarm)}</div>
+          <div class="glass-card-sub inline-meta" style="margin-top:12px; color:#99f6e4;">${ico('calendar', 'ico-sm')} <span>${esc(nextEvent)}</span> <span>·</span> ${ico('alarm', 'ico-sm')} <span>${esc(nextAlarm)}</span></div>
           <div class="toolbar" style="margin-top:14px;">
-            <button class="glass-btn sm teal" data-focus id="ha-gen-briefing">🤖 Régénérer le briefing</button>
+            <button class="glass-btn sm teal" data-focus id="ha-gen-briefing">${ico('bot', 'ico-sm')} Régénérer le briefing</button>
           </div>
         </div>
 
@@ -1979,9 +1984,9 @@
           <div class="glass-card-title" style="margin-top:8px;">Demander à la maison</div>
           <div class="glass-card-sub">Exécute vos demandes en langage naturel ou dictez depuis la télécommande mobile.</div>
           <div class="toolbar" style="margin-top:14px;">
-            <button class="glass-btn sm" data-focus data-ask="Fais-moi un résumé rapide de la maison, météo et énergie.">📊 État maison</button>
-            <button class="glass-btn sm" data-focus data-ask="Quel est l'état du homelab et des services ?">🖥️ État Homelab</button>
-            <button class="glass-btn sm" data-focus data-ask="Mets une ambiance lumineuse chaleureuse pour la soirée.">💡 Ambiance soirée</button>
+            <button class="glass-btn sm" data-focus data-ask="Fais-moi un résumé rapide de la maison, météo et énergie.">${ico('bar-chart', 'ico-sm')} État maison</button>
+            <button class="glass-btn sm" data-focus data-ask="Quel est l'état du homelab et des services ?">${ico('server', 'ico-sm')} État Homelab</button>
+            <button class="glass-btn sm" data-focus data-ask="Mets une ambiance lumineuse chaleureuse pour la soirée.">${ico('lightbulb', 'ico-sm')} Ambiance soirée</button>
           </div>
         </div>
       </div>
@@ -2022,7 +2027,7 @@
         <div class="camera-feed-box">
           ${privacyOn ? `
             <div style="text-align:center; padding:40px;">
-              <div style="font-size:48px;">🙈</div>
+              <div>${ico('eye-off', 'ico-xl')}</div>
               <div class="glass-card-title" style="margin-top:12px;">Mode Vie Privée actif</div>
               <div class="glass-card-sub">La caméra Frigate du salon est volontairement masquée.</div>
               <button class="glass-btn primary" data-focus id="cam-disable-priv" style="margin-top:18px;">Désactiver le mode vie privée</button>
@@ -2039,8 +2044,8 @@
             ${esc(desc)}
           </div>
           <div class="toolbar">
-            <button class="glass-btn primary" data-focus id="cam-open-pip">📺 Ouvrir en PiP flottant</button>
-            <button class="glass-btn" data-focus id="cam-toggle-priv">${privacyOn ? '👁️ Réactiver' : '🙈 Vie Privée'}</button>
+            <button class="glass-btn primary" data-focus id="cam-open-pip">${ico('pip', 'ico-sm')} Ouvrir en PiP flottant</button>
+            <button class="glass-btn" data-focus id="cam-toggle-priv">${privacyOn ? `${ico('eye', 'ico-sm')} Réactiver` : `${ico('eye-off', 'ico-sm')} Vie Privée`}</button>
           </div>
         </div>
       </div>
@@ -2076,7 +2081,7 @@
     $('view-youtube').innerHTML = `
       <div class="toolbar">
         <input id="yt-search-input" class="search-input" style="min-width:460px;" data-focus type="text" placeholder="Rechercher sur YouTube ou coller une URL…" value="${esc(state.youtube.query)}" />
-        <button id="yt-go-btn" class="glass-btn primary" data-focus>${state.youtube.loading ? '⏳ Recherche…' : 'Rechercher / Lire'}</button>
+        <button id="yt-go-btn" class="glass-btn primary" data-focus>${state.youtube.loading ? `${ico('loader', 'ico-sm ico-spin')} Recherche…` : 'Rechercher / Lire'}</button>
         ${presets.map((p) => `<button class="glass-btn sm" data-focus data-yt-preset="${esc(p)}">${esc(p)}</button>`).join('')}
       </div>
 
@@ -2178,17 +2183,17 @@
       <div style="display:flex; justify-content:space-between; align-items:center;">
         <div style="font-size:22px; font-weight:800;">Centre de contrôle</div>
         <div style="display:flex; gap:8px;">
-          <button class="glass-btn sm" data-focus id="cc-sleep-tv">⏻ Veille</button>
-          <button class="glass-btn sm" data-focus id="cc-close">✕</button>
+          <button class="glass-btn sm" data-focus id="cc-sleep-tv">${ico('power', 'ico-sm')} Veille</button>
+          <button class="glass-btn sm" data-focus id="cc-close">${ico('x', 'ico-sm')}</button>
         </div>
       </div>
 
       <div class="cc-section">
         <div class="cc-section-title">Audio · ${esc(state.tv.active_audio_label || 'HDMI')} (${state.tv.muted ? 'Muet' : `${state.tv.volume ?? 60}%`})</div>
         <div class="cc-chip-grid">
-          <button class="glass-btn sm" data-focus id="cc-vol-down">🔉 -5%</button>
-          <button class="glass-btn sm" data-focus id="cc-mute">${state.tv.muted ? '🔊 Rétablir' : '🔇 Muet'}</button>
-          <button class="glass-btn sm" data-focus id="cc-vol-up">🔊 +5%</button>
+          <button class="glass-btn sm" data-focus id="cc-vol-down">${ico('volume-1', 'ico-sm')} -5%</button>
+          <button class="glass-btn sm" data-focus id="cc-mute">${state.tv.muted ? `${ico('volume-2', 'ico-sm')} Rétablir` : `${ico('volume-x', 'ico-sm')} Muet`}</button>
+          <button class="glass-btn sm" data-focus id="cc-vol-up">${ico('volume-2', 'ico-sm')} +5%</button>
         </div>
         ${sinks.length ? `
           <div class="cc-chip-grid">
@@ -2205,19 +2210,19 @@
           ${modes.map((m) => `<button class="glass-btn sm ${curMode === m ? 'primary' : ''}" data-focus data-cc-mode="${esc(m)}">${esc(m)}</button>`).join('')}
         </div>
         <div class="cc-chip-grid">
-          <button class="glass-btn sm ${salonOn ? 'teal' : ''}" data-focus id="cc-salon-toggle">💡 Salon</button>
-          <button class="glass-btn sm ${chambreOn ? 'teal' : ''}" data-focus id="cc-chambre-toggle">🛏️ Chambre</button>
-          <button class="glass-btn sm ${state.tv.ambilight_hue ? 'purple' : ''}" data-focus id="cc-ambilight">🌈 Ambilight ${state.tv.ambilight_hue ? 'ON' : 'OFF'}</button>
+          <button class="glass-btn sm ${salonOn ? 'teal' : ''}" data-focus id="cc-salon-toggle">${ico('lightbulb', 'ico-sm')} Salon</button>
+          <button class="glass-btn sm ${chambreOn ? 'teal' : ''}" data-focus id="cc-chambre-toggle">${ico('bed', 'ico-sm')} Chambre</button>
+          <button class="glass-btn sm ${state.tv.ambilight_hue ? 'purple' : ''}" data-focus id="cc-ambilight">${ico('palette', 'ico-sm')} Ambilight ${state.tv.ambilight_hue ? 'ON' : 'OFF'}</button>
         </div>
       </div>
 
       <div class="cc-section">
         <div class="cc-section-title">Caméra &amp; Sécurité</div>
         <div class="cc-chip-grid">
-          <button class="glass-btn sm ${state.tv.pip_active ? 'primary' : ''}" data-focus id="cc-pip">📹 Caméra PiP</button>
-          <button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="cc-privacy">${privacyOn ? '🙈 Vie Privée ON' : '👁️ Vie Privée OFF'}</button>
-          <button class="glass-btn sm" data-focus id="cc-airplay">📡 AirPlay</button>
-          <button class="glass-btn sm" data-focus id="cc-close-extra">🪟 Retour Timoz TV</button>
+          <button class="glass-btn sm ${state.tv.pip_active ? 'primary' : ''}" data-focus id="cc-pip">${ico('pip', 'ico-sm')} Caméra PiP</button>
+          <button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="cc-privacy">${privacyOn ? `${ico('eye-off', 'ico-sm')} Vie Privée ON` : `${ico('eye', 'ico-sm')} Vie Privée OFF`}</button>
+          <button class="glass-btn sm" data-focus id="cc-airplay">${ico('airplay', 'ico-sm')} AirPlay</button>
+          <button class="glass-btn sm" data-focus id="cc-close-extra">${ico('layout', 'ico-sm')} Retour Timoz TV</button>
         </div>
       </div>
 
@@ -2237,7 +2242,7 @@
           ${state.screensaver.modes.map((m) => `
             <button class="glass-btn sm ${state.tv.screensaver_mode === m ? 'teal' : ''}" data-focus data-ss-mode="${esc(m)}">${esc(m)}</button>
           `).join('')}
-          <button class="glass-btn sm primary" data-focus id="cc-launch-ss">✨ Lancer maintenant</button>
+          <button class="glass-btn sm primary" data-focus id="cc-launch-ss">${ico('sparkles', 'ico-sm')} Lancer maintenant</button>
         </div>
       </div>
     `;
@@ -2319,7 +2324,8 @@
   }
 
   function showVolumeHud(vol, muted) {
-    $('volume-hud-icon').textContent = muted || vol === 0 ? '🔇' : (vol < 40 ? '🔉' : '🔊');
+    const iconName = muted || vol === 0 ? 'volume-x' : (vol < 40 ? 'volume-1' : 'volume-2');
+    $('volume-hud-icon').innerHTML = ico(iconName, 'ico-lg');
     $('volume-hud-fill').style.width = `${muted ? 0 : vol}%`;
     $('volume-hud-val').textContent = muted ? 'Muet' : `${vol}%`;
     $('volume-hud').classList.remove('hidden');
@@ -2361,7 +2367,10 @@
       bg.style.background = 'radial-gradient(ellipse at 70% 25%, rgba(45, 212, 191, 0.25), transparent 55%), radial-gradient(ellipse at 25% 80%, rgba(56, 189, 248, 0.2), transparent 55%), #060910';
       const evt = haState('sensor.maison_prochain_evenement', '');
       const alm = haState('sensor.maison_prochain_reveil_lisible', '');
-      $('ss-caption').textContent = [evt !== 'Aucun événement à venir' ? `📅 ${evt}` : '', alm !== 'Aucun réveil' ? `⏰ ${alm}` : ''].filter(Boolean).join(' · ');
+      const parts = [];
+      if (evt && evt !== 'Aucun événement à venir') parts.push(`<span class="inline-meta">${ico('calendar', 'ico-sm')} ${esc(evt)}</span>`);
+      if (alm && alm !== 'Aucun réveil') parts.push(`<span class="inline-meta">${ico('alarm', 'ico-sm')} ${esc(alm)}</span>`);
+      $('ss-caption').innerHTML = parts.join('<span>·</span>');
       return;
     }
 

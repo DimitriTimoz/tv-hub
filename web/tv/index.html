@@ -108,7 +108,7 @@
 
     <div id="player-osd" class="player-osd">
       <div class="osd-top">
-        <button id="player-back" class="glass-btn" data-focus>← Retour</button>
+        <button id="player-back" class="glass-btn" data-focus><i data-ico="arrow-left"></i> Retour</button>
         <div class="osd-title-wrap">
           <div id="osd-title" class="osd-title">—</div>
           <div id="osd-subtitle" class="osd-subtitle">—</div>
@@ -177,7 +177,7 @@
     <div class="pip-header">
       <span class="pip-live-dot"></span>
       <span id="pip-title">Caméra Salon</span>
-      <button id="pip-close" class="pip-close" data-focus>✕</button>
+      <button id="pip-close" class="pip-close" data-focus><i data-ico="x" class="ico-sm"></i></button>
     </div>
     <img id="pip-img" alt="Caméra Salon" />
   </div>
@@ -187,7 +187,7 @@
 
   <!-- Volume HUD -->
   <div id="volume-hud" class="volume-hud hidden">
-    <span id="volume-hud-icon">🔊</span>
+    <span id="volume-hud-icon"><i data-ico="volume-2" class="ico-lg"></i></span>
     <div class="volume-hud-bar"><div id="volume-hud-fill"></div></div>
     <span id="volume-hud-val">60%</span>
   </div>
@@ -216,6 +216,7 @@
   <!-- Hidden global audio player for Radio & Music -->
   <audio id="tv-audio" crossorigin="anonymous"></audio>
 
+  <script src="/tv/icons.js"></script>
   <script src="/tv/tv.js"></script>
 </body>
 </html>
