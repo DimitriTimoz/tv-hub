@@ -55,6 +55,7 @@ _LEGACY_SCREENSAVER_MODES = {
 }
 DEFAULT_STATE: dict[str, Any] = {
     "ambilight_hue": False,
+    "ambilight_profile": "vivid",
     "screensaver_mode": SCREENSAVER_MODES[0],
     "screensaver_timeout_s": 300,
     "standby_timeout_s": 1800,
@@ -216,6 +217,53 @@ def _public_fields(cfg: dict[str, Any], defaults: dict[str, Any]) -> dict[str, A
     return fields
 
 
+def _build_ambilight_config(cfg: dict[str, Any], blocked_entities: list[str]) -> dict[str, Any]:
+    amb = _section(cfg, "ambilight")
+    ha = _section(cfg, "home_assistant")
+    legacy_entity = str(ha.get("ambilight_entity") or "").strip()
+
+    raw_zones = amb.get("zones")
+    zones: list[dict[str, Any]] = []
+    if isinstance(raw_zones, list):
+        for item in raw_zones:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("entity_id") or "").strip()
+            if not eid or contains_blocked_entity(eid, blocked_entities):
+                continue
+            region = str(item.get("region") or "all").lower()
+            if region not in ("all", "top", "bottom", "left", "right", "center"):
+                region = "all"
+            zones.append({
+                "entity_id": eid,
+                "region": region,
+                "min_brightness_pct": max(1, min(100, int(item.get("min_brightness_pct", amb.get("min_brightness_pct", 8))))),
+                "max_brightness_pct": max(1, min(100, int(item.get("max_brightness_pct", amb.get("max_brightness_pct", 90))))),
+            })
+    elif legacy_entity and not contains_blocked_entity(legacy_entity, blocked_entities):
+        zones.append({
+            "entity_id": legacy_entity,
+            "region": "all",
+            "min_brightness_pct": max(1, min(100, int(amb.get("min_brightness_pct", 8)))),
+            "max_brightness_pct": max(1, min(100, int(amb.get("max_brightness_pct", 90)))),
+        })
+
+    profile = str(amb.get("profile") or "vivid").lower()
+    if profile not in ("cinema", "vivid", "gaming"):
+        profile = "vivid"
+    return {
+        "enabled": bool(amb.get("enabled", bool(zones))) and bool(zones),
+        "profile": profile,
+        "min_interval_ms": max(100, min(2000, int(amb.get("min_interval_ms", 220)))),
+        "transition_s": max(0.0, min(5.0, float(amb.get("transition_s", 0.25)))),
+        "saturation_boost": max(0.5, min(2.5, float(amb.get("saturation_boost", 1.35)))),
+        "min_brightness_pct": max(1, min(100, int(amb.get("min_brightness_pct", 8)))),
+        "max_brightness_pct": max(1, min(100, int(amb.get("max_brightness_pct", 90)))),
+        "restore_on_stop": bool(amb.get("restore_on_stop", True)),
+        "zones": zones,
+    }
+
+
 def get_public_config(cfg: dict[str, Any]) -> dict[str, Any]:
     from .youtube_client import get_youtube_categories
 
@@ -290,6 +338,7 @@ def get_public_config(cfg: dict[str, Any]) -> dict[str, Any]:
         },
         "airplay": _public_fields(airplay, {"service_name": "TV Hub"}),
         "screensaver": {"fireplace_video_url": _public_url(screensaver.get("fireplace_video_url"))},
+        "ambilight": _build_ambilight_config(cfg, get_blocked_entities(cfg)),
         "music": {"music_assistant_url": _public_url(music_assistant.get("url"))},
         "home_assistant": {
             **_public_fields(ha, {
@@ -413,6 +462,12 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
     for list_key in ("blocked_entities", "lights", "scenes", "toggles", "scripts", "status_cards"):
         if list_key in ha and not isinstance(ha[list_key], list):
             errors.append(f"home_assistant.{list_key} must be a list.")
+
+    amb = _section(norm, "ambilight")
+    if "profile" in amb and amb["profile"] not in ("cinema", "vivid", "gaming"):
+        errors.append("ambilight.profile must be 'cinema', 'vivid', or 'gaming'.")
+    if "zones" in amb and not isinstance(amb["zones"], list):
+        errors.append("ambilight.zones must be a list.")
 
     jf = _section(norm, "jellyfin")
     if jf.get("enabled", True) and not jf.get("url"):

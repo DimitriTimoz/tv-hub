@@ -94,7 +94,7 @@ class TVHubTests(BackendTestCase):
         response = self.client.get("/api/config")
         self.assertEqual(response.status_code, 200)
         config = response.json()
-        self.assertEqual(set(config), {"app", "modules", "cinema", "youtube", "gaming", "camera", "airplay", "screensaver", "music", "home_assistant"})
+        self.assertEqual(set(config), {"app", "modules", "cinema", "youtube", "gaming", "camera", "airplay", "screensaver", "ambilight", "music", "home_assistant"})
         self.assertEqual(config["app"], {
             "name": "TV Hub", "language": "en", "keyboard_layout": "qwerty", "audio_hdmi_label": "TV (HDMI)",
         })
@@ -654,6 +654,30 @@ iptv:
         bad = validate_config({"app": {"language": "de"}, "jellyfin": {"url": "ftp://invalid"}})
         self.assertFalse(bad["valid"])
         self.assertGreaterEqual(len(bad["errors"]), 2)
+
+    def test_ambilight_zones_and_blocked_entity_protection(self) -> None:
+        hub = app.state.hub
+        fake_ws = AsyncMock()
+        hub.ha_ws = fake_ws
+        hub.ha_entities["light.test"] = {"state": "on", "attributes": {"brightness": 120, "color_mode": "color_temp", "color_temp_kelvin": 2700}}
+        self.client.portal.call(hub.update_tv_state, {"ambilight_hue": True})
+        self.client.portal.call(
+            hub.apply_ambilight_frame,
+            [
+                {"entity_id": "switch.test_plug", "rgb": [255, 0, 0], "brightness_pct": 80, "transition": 0.2},
+                {"entity_id": "light.test", "rgb": [255, 64, 16], "brightness_pct": 75, "transition": 0.25},
+            ],
+            True,
+        )
+        sent = [json.loads(c.args[0]) for c in fake_ws.send_text.await_args_list if "call_service" in c.args[0]]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["service_data"]["entity_id"], "light.test")
+        self.assertEqual(sent[0]["service_data"]["rgb_color"], [255, 64, 16])
+
+        self.client.portal.call(hub.restore_ambilight)
+        restored = [json.loads(c.args[0]) for c in fake_ws.send_text.await_args_list if "call_service" in c.args[0]][-1]
+        self.assertEqual(restored["service_data"]["entity_id"], "light.test")
+        self.assertEqual(restored["service_data"]["color_temp_kelvin"], 2700)
 
 
 if __name__ == "__main__":

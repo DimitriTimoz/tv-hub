@@ -138,6 +138,7 @@ class SleepTimerReq(BaseModel):
 
 class SettingsReq(BaseModel):
     ambilight_hue: bool | None = None
+    ambilight_profile: str | None = None
     screensaver_mode: str | None = None
     cinema_auto_mode: bool | None = None
 
@@ -393,6 +394,8 @@ async def dispatch_command(app_inst: FastAPI, command: str, data: dict[str, Any]
     if command == "set_ambilight":
         enabled = bool(payload.get("enabled", False))
         await hub.update_tv_state({"ambilight_hue": enabled})
+        if not enabled:
+            await hub.restore_ambilight()
         return {"ambilight_hue": enabled}
 
     if command == "set_screensaver_mode":
@@ -1194,10 +1197,14 @@ async def api_tv_settings(req: SettingsReq):
     patch: dict[str, Any] = {}
     if req.ambilight_hue is not None:
         patch["ambilight_hue"] = req.ambilight_hue
+    if req.ambilight_profile in ("cinema", "vivid", "gaming"):
+        patch["ambilight_profile"] = req.ambilight_profile
     if req.screensaver_mode is not None:
         patch["screensaver_mode"] = normalize_screensaver_mode(req.screensaver_mode, app.state.modules["photos"])
     if patch:
         await hub.update_tv_state(patch)
+        if req.ambilight_hue is False:
+            await hub.restore_ambilight()
     return hub.tv_state
 
 
@@ -1301,6 +1308,10 @@ async def ws_tv(ws: WebSocket):
                         clean_patch["sleep_at_end_of_episode"] = False
                     if clean_patch:
                         await hub.update_tv_state(clean_patch)
+                        if clean_patch.get("playback_state") in ("idle", "paused") and not hub.tv_state.get("screensaver_active"):
+                            await hub.restore_ambilight()
+            elif mtype == "ambilight_frame":
+                await hub.apply_ambilight_frame(msg.get("zones") or [], active=bool(msg.get("active", True)))
             elif mtype == "ping":
                 await ws.send_text('{"type":"pong"}')
     except WebSocketDisconnect:

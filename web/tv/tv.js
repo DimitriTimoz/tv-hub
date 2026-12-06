@@ -83,6 +83,9 @@
       nextCardShown: false,
       lastAmbilightAt: 0,
       lastAmbilightRgb: [0, 0, 0],
+      ambilightRaf: 0,
+      ambilightSource: null,
+      ambilightSmooth: {},
     },
     screensaver: {
       active: false,
@@ -1815,6 +1818,7 @@
     p.request += 1;
     p.open = false;
     p.session = null;
+    stopAmbilightLoop(true);
     stopPlayerMedia();
     setEmbedMode();
     clearTimeout(state.osdTimer);
@@ -1923,10 +1927,12 @@
       if (!state.player.mediaEvents || video.paused) return;
       $('osd-playpause').textContent = t('pause');
       pushTvState({ playback_state: 'playing', position: video.currentTime || 0 });
+      if (state.tv.ambilight_hue) startAmbilightLoop(video);
     });
     video.addEventListener('pause', () => {
       if (!state.player.mediaEvents || !video.paused || video.readyState < 1) return;
       $('osd-playpause').textContent = t('play');
+      stopAmbilightLoop(true);
       pushTvState({ playback_state: 'paused', position: video.currentTime || 0 });
       reportJellyfinProgress(state.player.session, video.currentTime || 0, true, 'progress');
     });
@@ -1971,12 +1977,6 @@
           video.currentTime = hit.end;
           showToast('SponsorBlock', t('player.sponsorSkipped', { category: hit.category }), 'purple', 3);
         }
-      }
-
-      // Ambilight Hue sampler
-      if (state.tv.ambilight_hue && !video.paused && now - state.player.lastAmbilightAt > 3500) {
-        state.player.lastAmbilightAt = now;
-        sampleVideoAmbilight(video);
       }
     });
 
@@ -2042,26 +2042,168 @@
     ensureFocus();
   }
 
-  function sampleVideoAmbilight(video) {
-    const entity_id = ambilightEntity();
-    if (!entity_id) return;
-    try {
-      const canvas = $('ambilight-canvas');
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(video, 0, 0, 16, 9);
-      const data = ctx.getImageData(0, 0, 16, 9).data;
-      let r = 0, g = 0, b = 0, n = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        const lum = data[i] + data[i + 1] + data[i + 2];
-        if (lum < 60 || lum > 720) continue;
-        r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+  function ambilightZones() {
+    const cfgZones = state.config?.ambilight?.zones;
+    if (Array.isArray(cfgZones) && cfgZones.length) return cfgZones;
+    const eid = ambilightEntity();
+    if (!eid) return [];
+    const cfg = state.config?.ambilight || {};
+    return [{
+      entity_id: eid,
+      region: 'all',
+      min_brightness_pct: cfg.min_brightness_pct || 8,
+      max_brightness_pct: cfg.max_brightness_pct || 90,
+    }];
+  }
+
+  function ambilightProfileParams() {
+    const p = state.tv.ambilight_profile || state.config?.ambilight?.profile || 'vivid';
+    const baseCfg = state.config?.ambilight || {};
+    if (p === 'cinema') {
+      return { intervalMs: 380, transition: 0.55, alpha: 0.36, satBoost: 1.2, maxBriScale: 0.72 };
+    }
+    if (p === 'gaming') {
+      return { intervalMs: 160, transition: 0.14, alpha: 0.72, satBoost: 1.5, maxBriScale: 1.05 };
+    }
+    return {
+      intervalMs: Math.max(120, Number(baseCfg.min_interval_ms) || 220),
+      transition: Number(baseCfg.transition_s ?? 0.25),
+      alpha: 0.54,
+      satBoost: Number(baseCfg.saturation_boost ?? 1.35),
+      maxBriScale: 1.0,
+    };
+  }
+
+  function startAmbilightLoop(sourceEl) {
+    stopAmbilightLoop(false);
+    if (!state.tv.ambilight_hue || !sourceEl || !ambilightZones().length) return;
+    state.player.ambilightSource = sourceEl;
+    const tick = (now) => {
+      if (!state.tv.ambilight_hue || !state.player.ambilightSource) {
+        state.player.ambilightRaf = 0;
+        return;
       }
-      if (!n) return;
-      r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
-      const [pr, pg, pb] = state.player.lastAmbilightRgb;
-      if (Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(b - pb) < 42) return;
-      state.player.lastAmbilightRgb = [r, g, b];
-      callHA('light', 'turn_on', { entity_id, rgb_color: [r, g, b], transition: 2 });
+      if (sourceEl.tagName === 'VIDEO' && (sourceEl.paused || sourceEl.ended || sourceEl.readyState < 2)) {
+        state.player.ambilightRaf = requestAnimationFrame(tick);
+        return;
+      }
+      const { intervalMs } = ambilightProfileParams();
+      if (now - state.player.lastAmbilightAt >= intervalMs) {
+        state.player.lastAmbilightAt = now;
+        sampleCanvasAmbilight(sourceEl);
+      }
+      state.player.ambilightRaf = requestAnimationFrame(tick);
+    };
+    state.player.ambilightRaf = requestAnimationFrame(tick);
+  }
+
+  function stopAmbilightLoop(notifyStop = true) {
+    if (state.player.ambilightRaf) {
+      cancelAnimationFrame(state.player.ambilightRaf);
+      state.player.ambilightRaf = 0;
+    }
+    state.player.ambilightSource = null;
+    state.player.ambilightSmooth = {};
+    if (notifyStop && state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: 'ambilight_frame', active: false, zones: [] }));
+    }
+  }
+
+  function sampleCanvasAmbilight(sourceEl) {
+    const zones = ambilightZones();
+    if (!zones.length || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const prof = ambilightProfileParams();
+    try {
+      const W = 32, H = 18;
+      const canvas = $('ambilight-canvas');
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(sourceEl, 0, 0, W, H);
+      const data = ctx.getImageData(0, 0, W, H).data;
+
+      // Dynamic blackbar detection on top and bottom rows
+      const rowLuma = new Float32Array(H);
+      for (let y = 0; y < H; y++) {
+        let sum = 0;
+        for (let x = 0; x < W; x++) {
+          const idx = (y * W + x) * 4;
+          sum += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        }
+        rowLuma[y] = sum / W;
+      }
+      let yMin = 0, yMax = H - 1;
+      while (yMin < 4 && rowLuma[yMin] < 14) yMin++;
+      while (yMax > H - 5 && rowLuma[yMax] < 14) yMax--;
+      const yMidTop = yMin + Math.max(2, Math.floor((yMax - yMin + 1) * 0.38));
+      const yMidBot = yMax - Math.max(2, Math.floor((yMax - yMin + 1) * 0.38));
+
+      const outZones = [];
+      for (const z of zones) {
+        const reg = z.region || 'all';
+        let rAcc = 0, gAcc = 0, bAcc = 0, wAcc = 0, lumAcc = 0, pxCount = 0;
+        for (let y = yMin; y <= yMax; y++) {
+          for (let x = 0; x < W; x++) {
+            if (reg === 'top' && y > yMidTop) continue;
+            if (reg === 'bottom' && y < yMidBot) continue;
+            if (reg === 'left' && x >= 12) continue;
+            if (reg === 'right' && x < W - 12) continue;
+            if (reg === 'center' && (x < 8 || x >= W - 8 || y <= yMin + 2 || y >= yMax - 2)) continue;
+
+            const idx = (y * W + x) * 4;
+            const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            lumAcc += lum;
+            pxCount++;
+            if (lum < 14 || lum > 246) continue;
+
+            const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+            const isBorder = x < 4 || x >= W - 4 || y <= yMin + 2 || y >= yMax - 2;
+            const edgeW = (reg === 'all' && isBorder) ? 1.8 : 1.0;
+            const weight = (Math.pow(chroma / 255, 1.35) + 0.08) * edgeW;
+            rAcc += r * weight;
+            gAcc += g * weight;
+            bAcc += b * weight;
+            wAcc += weight;
+          }
+        }
+        if (!pxCount) continue;
+        let r = wAcc > 0 ? rAcc / wAcc : 32;
+        let g = wAcc > 0 ? gAcc / wAcc : 24;
+        let b = wAcc > 0 ? bAcc / wAcc : 18;
+
+        // Saturation boost relative to pixel luminance
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = Math.max(0, Math.min(255, luma + (r - luma) * prof.satBoost));
+        g = Math.max(0, Math.min(255, luma + (g - luma) * prof.satBoost));
+        b = Math.max(0, Math.min(255, luma + (b - luma) * prof.satBoost));
+
+        const meanSceneLuma = lumAcc / pxCount;
+        const minBri = Number(z.min_brightness_pct ?? 8);
+        const maxBri = Math.min(100, Math.round(Number(z.max_brightness_pct ?? 90) * prof.maxBriScale));
+        const normLuma = Math.pow(Math.max(0, Math.min(1, meanSceneLuma / 195)), 0.82);
+        const briPct = Math.max(minBri, Math.min(maxBri, Math.round(minBri + normLuma * (maxBri - minBri))));
+
+        const prev = state.player.ambilightSmooth[z.entity_id];
+        const a = prof.alpha;
+        const sr = prev ? Math.round(prev[0] + (r - prev[0]) * a) : Math.round(r);
+        const sg = prev ? Math.round(prev[1] + (g - prev[1]) * a) : Math.round(g);
+        const sb = prev ? Math.round(prev[2] + (b - prev[2]) * a) : Math.round(b);
+        const sbri = prev ? Math.round(prev[3] + (briPct - prev[3]) * a) : briPct;
+        state.player.ambilightSmooth[z.entity_id] = [sr, sg, sb, sbri];
+
+        outZones.push({
+          entity_id: z.entity_id,
+          rgb: [sr, sg, sb],
+          brightness_pct: sbri,
+          transition: prof.transition,
+        });
+      }
+      if (outZones.length) {
+        state.ws.send(JSON.stringify({ type: 'ambilight_frame', active: true, zones: outZones }));
+      }
     } catch (_) {}
   }
 
@@ -2864,6 +3006,11 @@
           ${lights}
           ${ambilight ? `<button class="glass-btn sm ${state.tv.ambilight_hue ? 'purple' : ''}" data-focus id="cc-ambilight">${ico('palette', 'ico-sm')} Ambilight · ${t(state.tv.ambilight_hue ? 'on' : 'off')}</button>` : ''}
         </div>` : ''}
+        ${ambilight && state.tv.ambilight_hue ? `<div class="cc-chip-grid" style="margin-top:8px;">
+          ${['cinema', 'vivid', 'gaming'].map((pr) => `
+            <button class="glass-btn sm ${(state.tv.ambilight_profile || 'vivid') === pr ? 'purple' : ''}" data-focus data-amb-profile="${pr}">${t(`ambilight.${pr}`)}</button>
+          `).join('')}
+        </div>` : ''}
       </div>` : ''}
 
       ${modules().camera ? `<div class="cc-section">
@@ -2911,7 +3058,16 @@
       b.onclick = () => apiPost('/api/audio/sink', { sink: b.dataset.sink });
     });
     bind();
-    if ($('cc-ambilight')) $('cc-ambilight').onclick = () => apiPost('/api/tv/settings', { ambilight_hue: !state.tv.ambilight_hue });
+    if ($('cc-ambilight')) $('cc-ambilight').onclick = async () => {
+      const next = !state.tv.ambilight_hue;
+      await apiPost('/api/tv/settings', { ambilight_hue: next });
+      if (next && state.player.open && !$('tv-video').paused) startAmbilightLoop($('tv-video'));
+      else if (next && state.screensaver.active && selectedSaverMode() === 'fireplace' && $('screensaver-canvas')) startAmbilightLoop($('screensaver-canvas'));
+      else if (!next) stopAmbilightLoop(true);
+    };
+    cc.querySelectorAll('[data-amb-profile]').forEach((b) => {
+      b.onclick = () => apiPost('/api/tv/settings', { ambilight_profile: b.dataset.ambProfile });
+    });
     if ($('cc-pip')) $('cc-pip').onclick = () => togglePip(!overlayVisible('pip-overlay'), 20);
     if ($('cc-privacy')) $('cc-privacy').onclick = () => haAction(privacyEntity, 'toggle');
     if ($('cc-airplay')) $('cc-airplay').onclick = () => { toggleControlCenter(false); switchTab('airplay'); };
@@ -3213,6 +3369,9 @@
       bg.classList.add('hidden');
       $('ss-caption').textContent = t('saver.fireplace');
       startFireplaceRenderer();
+      if (state.tv.ambilight_hue && $('screensaver-canvas')) {
+        startAmbilightLoop($('screensaver-canvas'));
+      }
       return;
     }
 
@@ -3270,6 +3429,7 @@
     state.screensaver.request += 1;
     state.screensaver.active = false;
     stopFireplaceRenderer();
+    if (!state.player.open) stopAmbilightLoop(true);
     $('screensaver-overlay').classList.remove('is-fireplace');
     $('screensaver-bg').classList.remove('hidden');
     if (state.screensaver.timer) clearInterval(state.screensaver.timer);

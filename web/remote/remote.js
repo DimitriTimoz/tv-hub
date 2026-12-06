@@ -1587,13 +1587,16 @@
     const mods = cfg.modules || {};
     const rows = [];
 
-    // Ambilight toggle (only if ambilight_entity configured or RGB light detected)
-    if (hasRgbLightAvailable()) {
+    // Ambilight toggle (only if ambilight_entity/zones configured or RGB light detected)
+    const ambZones = state.config.ambilight?.zones;
+    if ((Array.isArray(ambZones) && ambZones.length) || hasRgbLightAvailable()) {
+      const prof = state.tv.ambilight_profile || state.config.ambilight?.profile || 'vivid';
+      const profLabel = prof === 'cinema' ? tr('ambilight.cinema', 'Cinema') : (prof === 'gaming' ? tr('ambilight.gaming', 'Reactive') : tr('ambilight.vivid', 'HyperHDR Vivid'));
       rows.push({
         id: 'r-ambilight-btn',
         icon: 'palette',
         title: tr('remote.ambilight', 'Ambilight'),
-        sub: tr('remote.ambilight_sub', 'Ambient TV lighting sync'),
+        sub: state.tv.ambilight_hue ? profLabel : tr('remote.ambilight_sub', 'Ambient TV lighting sync'),
         active: Boolean(state.tv.ambilight_hue),
         onClick: () => {
           const next = !state.tv.ambilight_hue;

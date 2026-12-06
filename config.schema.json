@@ -150,6 +150,32 @@
         "fireplace_video_url": { "type": "string", "format": "uri" }
       }
     },
+    "ambilight": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "profile": { "type": "string", "enum": ["cinema", "vivid", "gaming"], "default": "vivid" },
+        "min_interval_ms": { "type": "integer", "minimum": 100, "maximum": 2000, "default": 220 },
+        "transition_s": { "type": "number", "minimum": 0, "maximum": 5, "default": 0.25 },
+        "saturation_boost": { "type": "number", "minimum": 0.5, "maximum": 2.5, "default": 1.35 },
+        "min_brightness_pct": { "type": "integer", "minimum": 1, "maximum": 100, "default": 8 },
+        "max_brightness_pct": { "type": "integer", "minimum": 1, "maximum": 100, "default": 90 },
+        "restore_on_stop": { "type": "boolean", "default": true },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["entity_id"],
+            "properties": {
+              "entity_id": { "type": "string" },
+              "region": { "type": "string", "enum": ["all", "top", "bottom", "left", "right", "center"], "default": "all" },
+              "min_brightness_pct": { "type": "integer", "minimum": 1, "maximum": 100 },
+              "max_brightness_pct": { "type": "integer", "minimum": 1, "maximum": 100 }
+            }
+          }
+        }
+      }
+    },
     "home_assistant": {
       "type": "object",
       "properties": {
