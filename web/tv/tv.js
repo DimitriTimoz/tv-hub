@@ -7,6 +7,7 @@
     tv: {},
     ha: {},
     homeData: null,
+    homeError: '',
     heroIndex: 0,
     heroTimer: null,
     cinema: {
@@ -20,9 +21,17 @@
       aiLoading: false,
       seerrMode: false,
       seerrData: null,
+      libraryRequest: 0,
     },
     livetv: {
       channels: [],
+      health: new Map(),
+      catalogRequest: null,
+      healthRequest: null,
+      healthCheckedAt: 0,
+      loaded: false,
+      error: '',
+      lastChannelId: null,
       category: 'Tout',
     },
     gaming: {
@@ -44,12 +53,18 @@
       slideshowTimer: null,
     },
     youtube: {
+      category: 'tendances',
       query: '',
+      searchTerm: '',
       items: [],
       loading: false,
+      error: '',
+      request: 0,
     },
+    keyboard: null,
     detailItem: null,
     detailOpen: false,
+    detailRequest: 0,
     ccOpen: false,
     pipTimer: null,
     osdTimer: null,
@@ -59,9 +74,10 @@
       open: false,
       hls: null,
       session: null,
+      request: 0,
+      mediaEvents: null,
+      embedded: false,
       lastProgressSent: 0,
-      isYouTube: false,
-      ytVideo: null,
       nextCardShown: false,
       lastAmbilightAt: 0,
       lastAmbilightRgb: [0, 0, 0],
@@ -87,6 +103,20 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function cssUrl(value) {
+    const quoted = String(value ?? '').replace(/["\\\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
+    return `url("${quoted}")`;
+  }
+
+  function accentColor(value, fallback = '#38bdf8') {
+    return /^#[\da-f]{6}$/i.test(value) ? value : fallback;
+  }
+
+  function overlayVisible(id) {
+    const el = $(id);
+    return Boolean(el && !el.classList.contains('hidden'));
   }
 
   function fmtDur(seconds) {
@@ -232,7 +262,7 @@
     if (t === 'launch_app') {
       noteActivity();
       if (msg.app === 'screensaver') {
-        startScreensaver(msg.data?.mode);
+        if (!state.player.open) startScreensaver(msg.data?.mode);
       } else {
         switchTab(msg.app || 'home');
       }
@@ -241,6 +271,17 @@
     if (t === 'play_jellyfin' && msg.item_id) {
       noteActivity();
       playJellyfinItem(msg.item_id);
+      return;
+    }
+    if (t === 'play_iptv' && msg.channel_id) {
+      noteActivity();
+      playChannelById(msg.channel_id);
+      return;
+    }
+    if (t === 'open_detail' && msg.item_id) {
+      noteActivity();
+      closeAllModals();
+      openDetail(msg.item_id);
       return;
     }
     if (t === 'play_web_video' && msg.video) {
@@ -271,24 +312,13 @@
   }
 
   function handleRemoteTextInput(text) {
-    if (state.tab === 'cinema') {
-      state.cinema.query = text;
-      const inp = $('cinema-search-input');
-      if (inp) inp.value = text;
-      loadCinemaLibrary();
+    if (state.keyboard) {
+      updateKeyboardValue(text);
     } else if (state.tab === 'youtube') {
-      state.youtube.query = text;
-      const inp = $('yt-search-input');
-      if (inp) inp.value = text;
-      runYoutubeSearch(text);
+      submitYoutube(text);
     } else {
-      switchTab('cinema');
-      state.cinema.query = text;
-      setTimeout(() => {
-        const inp = $('cinema-search-input');
-        if (inp) inp.value = text;
-        loadCinemaLibrary();
-      }, 150);
+      if (state.tab !== 'cinema') switchTab('cinema');
+      submitCinemaSearch(text);
     }
   }
 
@@ -302,12 +332,7 @@
       return;
     }
     if (cmd === 'select') {
-      if (state.player.open && !isOsdVisible()) {
-        togglePlayPause();
-        wakePlayerOsd();
-        return;
-      }
-      activateFocused();
+      selectFocused();
       return;
     }
     if (cmd === 'back') {
@@ -323,8 +348,16 @@
       toggleControlCenter();
       return;
     }
+    if (cmd === 'channel_up' || cmd === 'channel_down') {
+      zapChannel(cmd === 'channel_up' ? 1 : -1);
+      return;
+    }
+    if (cmd === 'open_keyboard') {
+      openTvKeyboard(data.target || data.tab || data.app || data);
+      return;
+    }
     if (cmd === 'screensaver') {
-      startScreensaver();
+      if (!state.player.open) startScreensaver();
       return;
     }
     if (cmd === 'play_pause') {
@@ -332,13 +365,13 @@
       return;
     }
     if (cmd === 'play') {
-      if (state.player.open) $('tv-video').play();
-      else if (state.music.activeRadio) $('tv-audio').play();
+      if (state.player.mediaEvents) $('tv-video').play().catch(() => {});
+      else if (!state.player.open && state.music.activeRadio) $('tv-audio').play().catch(() => {});
       return;
     }
     if (cmd === 'pause') {
-      if (state.player.open) $('tv-video').pause();
-      else if (state.music.activeRadio) $('tv-audio').pause();
+      if (state.player.mediaEvents) $('tv-video').pause();
+      else if (!state.player.open && state.music.activeRadio) $('tv-audio').pause();
       return;
     }
     if (cmd === 'stop') {
@@ -348,7 +381,7 @@
     }
     if (cmd === 'seek_relative') {
       const d = Number(data.delta || 0);
-      if (state.player.open) {
+      if (state.player.mediaEvents && !state.player.session.is_live) {
         const v = $('tv-video');
         v.currentTime = Math.max(0, Math.min(v.duration || 99999, v.currentTime + d));
         wakePlayerOsd();
@@ -356,7 +389,7 @@
       return;
     }
     if (cmd === 'seek') {
-      if (state.player.open) {
+      if (state.player.mediaEvents && !state.player.session.is_live) {
         const v = $('tv-video');
         v.currentTime = Math.max(0, Math.min(v.duration || 99999, Number(data.position || 0)));
         wakePlayerOsd();
@@ -372,8 +405,11 @@
   // Spatial D-Pad Navigation Engine
   // ---------------------------------------------------------------------------
   function getFocusScope() {
+    if (state.keyboard) return $('tv-keyboard-overlay');
     if (state.ccOpen) return $('control-center');
     if (state.player.open) {
+      if (overlayVisible('zap-drawer')) return $('zap-drawer');
+      if (overlayVisible('player-error-card')) return $('player-error-card');
       if (!$('track-picker').classList.contains('hidden')) return $('track-picker');
       if (!$('next-ep-card').classList.contains('hidden') && !isOsdVisible()) return $('next-ep-card');
       return $('player-osd');
@@ -400,6 +436,7 @@
       scope.querySelectorAll('[data-focus]').forEach((e) => list.push(e));
     }
     return list.filter((el) => {
+      if (el.disabled) return false;
       if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
       const r = el.getBoundingClientRect();
       return r.width > 2 && r.height > 2;
@@ -412,6 +449,7 @@
     }
     state.focusedEl = el || null;
     if (el) {
+      if (document.activeElement?.tagName === 'INPUT' && document.activeElement !== el) document.activeElement.blur();
       el.classList.add('focused');
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     }
@@ -476,7 +514,7 @@
   }
 
   function activateFocused() {
-    if (!state.focusedEl) ensureFocus();
+    ensureFocus();
     if (state.focusedEl) {
       if (state.focusedEl.tagName === 'INPUT') {
         state.focusedEl.focus();
@@ -486,7 +524,17 @@
     }
   }
 
+  function selectFocused() {
+    if (state.player.open && !isOsdVisible() && getFocusScope() === $('player-osd')) {
+      togglePlayPause();
+      return;
+    }
+    activateFocused();
+  }
+
   function closeAllModals() {
+    state.player.request += 1;
+    if (state.keyboard) closeTvKeyboard();
     if (state.ccOpen) toggleControlCenter(false);
     if (!$('track-picker').classList.contains('hidden')) $('track-picker').classList.add('hidden');
     if (state.player.open) closePlayer();
@@ -495,7 +543,9 @@
   }
 
   function goBack() {
+    if (state.keyboard) { closeTvKeyboard(); return; }
     if (state.ccOpen) { toggleControlCenter(false); return; }
+    if (overlayVisible('zap-drawer')) { toggleZapDrawer(false); return; }
     if (!$('track-picker').classList.contains('hidden')) { $('track-picker').classList.add('hidden'); ensureFocus(); return; }
     if (state.player.open) { closePlayer(); return; }
     if (!$('slideshow-overlay').classList.contains('hidden')) { closeSlideshow(); return; }
@@ -506,6 +556,12 @@
   document.addEventListener('keydown', (e) => {
     noteActivity();
     const activeTag = document.activeElement?.tagName;
+    if (state.keyboard && !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape', 'Backspace'].includes(e.key)) return;
+    if (['PageUp', 'PageDown', 'ChannelUp', 'ChannelDown'].includes(e.key)) {
+      e.preventDefault();
+      zapChannel(e.key.endsWith('Up') ? 1 : -1);
+      return;
+    }
     if (activeTag === 'INPUT' && !['Escape', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
       return;
     }
@@ -517,15 +573,9 @@
       return;
     }
     if (e.key === 'Enter' || e.key === ' ') {
-      if (state.player.open && !isOsdVisible()) {
-        e.preventDefault();
-        togglePlayPause();
-        wakePlayerOsd();
-        return;
-      }
       if (activeTag !== 'INPUT') {
         e.preventDefault();
-        activateFocused();
+        selectFocused();
       }
       return;
     }
@@ -588,7 +638,9 @@
   // Tabs & Views Router
   // ---------------------------------------------------------------------------
   function switchTab(tab) {
-    if (!tab) return;
+    if (typeof tab !== 'string' || !$(`view-${tab}`)) return;
+    if (state.keyboard && state.keyboard.target !== tab) closeTvKeyboard();
+    if (state.tab !== tab) state.player.request += 1;
     state.tab = tab;
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -600,17 +652,24 @@
     pushTvState({ active_app: tab });
 
     if (tab === 'home') renderHome();
-    else if (tab === 'livetv') renderLiveTv();
+    else if (tab === 'livetv') {
+      renderLiveTv();
+      loadLiveChannels();
+      loadLiveHealth();
+    }
     else if (tab === 'cinema') renderCinema();
     else if (tab === 'music') renderMusic();
     else if (tab === 'photos') renderPhotos();
     else if (tab === 'gaming') renderGaming();
     else if (tab === 'maison') renderMaison();
     else if (tab === 'camera') renderCamera();
-    else if (tab === 'youtube') renderYoutube();
+    else if (tab === 'youtube') {
+      if (state.youtube.items.length || state.youtube.loading) renderYoutube();
+      else loadYoutubeItems();
+    }
     else if (tab === 'airplay') renderAirPlay();
 
-    const activeNav = document.querySelector(`.nav-tab[data-tab="${tab}"]`);
+    const activeNav = Array.from(document.querySelectorAll('.nav-tab')).find((btn) => btn.dataset.tab === tab);
     if (activeNav) setFocus(activeNav);
   }
 
@@ -625,11 +684,12 @@
   async function loadHome() {
     try {
       state.homeData = await apiGet('/api/jellyfin/home');
-      renderHome();
       startHeroRotation();
     } catch (err) {
-      $('view-home').innerHTML = `<div class="glass-card"><div class="glass-card-title">Connexion Jellyfin en cours…</div><div class="glass-card-sub">${esc(err.message)}</div></div>`;
+      state.homeError = err.message;
     }
+    renderHome();
+    ensureFocus();
   }
 
   function startHeroRotation() {
@@ -650,19 +710,21 @@
     const item = heroes[state.heroIndex];
     if (!item) return;
     const bgEl = $('home-hero-bg');
-    if (bgEl && item.backdrop_url) {
-      bgEl.style.backgroundImage = `url('${item.backdrop_url}')`;
-      $('ambient-bg').style.backgroundImage = `url('${item.backdrop_url}')`;
+    if (bgEl) {
+      const backdrop = item.backdrop_url ? cssUrl(item.backdrop_url) : '';
+      bgEl.style.backgroundImage = backdrop;
+      $('ambient-bg').style.backgroundImage = backdrop;
     }
     const content = $('home-hero-content');
     if (content) {
+      const focusedId = content.contains(state.focusedEl) ? state.focusedEl.id : '';
       const isResume = item.position_seconds > 20;
       content.innerHTML = `
         <div class="hero-badges">
           <span class="badge-glass accent">${item.type === 'Series' ? 'SÉRIE' : 'FILM'}</span>
-          ${item.year ? `<span class="badge-glass">${item.year}</span>` : ''}
-          ${item.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${item.rating}</span>` : ''}
-          ${item.runtime_minutes ? `<span class="badge-glass">${item.runtime_minutes} min</span>` : ''}
+          ${item.year ? `<span class="badge-glass">${esc(item.year)}</span>` : ''}
+          ${item.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${esc(item.rating)}</span>` : ''}
+          ${item.runtime_minutes ? `<span class="badge-glass">${esc(item.runtime_minutes)} min</span>` : ''}
           ${(item.genres || []).slice(0, 2).map((g) => `<span class="badge-glass">${esc(g)}</span>`).join('')}
         </div>
         <h1 class="hero-title">${esc(item.name)}</h1>
@@ -676,6 +738,7 @@
       $('hero-play-btn').onclick = () => playJellyfinItem(item.id);
       $('hero-info-btn').onclick = () => openDetail(item.id);
       $('hero-ai-btn').onclick = () => { switchTab('cinema'); triggerAiRecommend(); };
+      if (focusedId) setFocus($(focusedId));
     }
     document.querySelectorAll('.hero-dot').forEach((d, idx) => d.classList.toggle('active', idx === state.heroIndex));
   }
@@ -691,7 +754,7 @@
       if (item.rating) parts.push(`<span class="meta-rating">${ico('star', 'ico-star')} ${esc(item.rating)}</span>`);
       subHtml = parts.join('<span>·</span>') || '<span>Jellyfin</span>';
     }
-    const pct = item.played_percentage || 0;
+    const pct = Number(item.played_percentage) || 0;
     return `
       <button class="poster-card" data-focus data-item-id="${esc(item.id)}">
         <div class="poster-thumb">
@@ -707,43 +770,20 @@
   }
 
   function renderHome() {
-    if (!state.homeData) return;
-    const h = state.homeData;
+    const h = state.homeData || {};
     const heroes = h.hero || [];
     const resume = [...(h.resume || []), ...(h.next_up || [])].slice(0, 12);
-
-    const dockItems = [
-      { id: 'livetv', label: 'TV Direct', accent: '#f87171', glow: 'rgba(239, 68, 68, 0.35)', icon: ico('tv') },
-      { id: 'cinema', label: 'Cinéma', accent: '#c084fc', glow: 'rgba(168, 85, 247, 0.35)', icon: ico('film') },
-      { id: 'music', label: 'Musique', accent: '#f472b6', glow: 'rgba(236, 72, 153, 0.35)', icon: ico('music') },
-      { id: 'photos', label: 'Photos', accent: '#38bdf8', glow: 'rgba(56, 189, 248, 0.35)', icon: ico('image') },
-      { id: 'gaming', label: 'Jeux RTX', accent: '#4ade80', glow: 'rgba(34, 197, 94, 0.35)', icon: ico('gamepad') },
-      { id: 'maison', label: 'Maison HA', accent: '#2dd4bf', glow: 'rgba(45, 212, 191, 0.35)', icon: ico('home') },
-      { id: 'camera', label: 'Caméra', accent: '#fb7185', glow: 'rgba(239, 68, 68, 0.35)', icon: ico('camera') },
-      { id: 'youtube', label: 'YouTube', accent: '#fb923c', glow: 'rgba(249, 115, 22, 0.35)', icon: ico('youtube') },
-      { id: 'airplay', label: 'AirPlay', accent: '#60a5fa', glow: 'rgba(59, 130, 246, 0.35)', icon: ico('airplay') },
-    ];
+    const quickFocus = $('home-quick-channels')?.contains(state.focusedEl) ? state.focusedEl.dataset.tvch : null;
 
     $('view-home').innerHTML = `
-      <div class="hero">
+      ${heroes.length ? `<div class="hero">
         <div id="home-hero-bg" class="hero-bg"></div>
         <div class="hero-scrim"></div>
         <div id="home-hero-content" class="hero-content"></div>
         <div class="hero-dots">
           ${heroes.map((_, i) => `<span class="hero-dot ${i === state.heroIndex ? 'active' : ''}"></span>`).join('')}
         </div>
-      </div>
-
-      <div class="section-block">
-        <div class="app-dock">
-          ${dockItems.map((d) => `
-            <button class="app-tile" data-focus data-dock="${d.id}" style="--tile-glow:${d.glow}; --tile-accent:${d.accent}">
-              <span class="app-tile-icon">${d.icon}</span>
-              <span class="app-tile-label">${d.label}</span>
-            </button>
-          `).join('')}
-        </div>
-      </div>
+      </div>` : ''}
 
       ${resume.length ? `
         <div class="section-block">
@@ -755,7 +795,10 @@
         </div>
       ` : ''}
 
-      <div class="section-block">
+      <div id="home-quick-channels" class="section-block hidden"></div>
+      ${state.homeError ? `<div class="glass-card"><div class="glass-card-title">Bibliothèque Jellyfin indisponible</div><div class="glass-card-sub">${esc(state.homeError)}</div></div>` : ''}
+
+      ${state.homeData ? `<div class="section-block">
         <div class="section-header">
           <h2 class="section-title">Films récents</h2>
           <span class="section-sub">Jellyfin 1080p NVENC</span>
@@ -769,24 +812,40 @@
           <span class="section-sub">Épisodes &amp; saisons</span>
         </div>
         <div class="carousel">${(h.recent_series || []).map(renderPosterCard).join('')}</div>
-      </div>
+      </div>` : ''}
 
       <div id="home-scenes-strip" class="section-block"></div>
     `;
 
     updateHeroSlide();
+    renderHomeQuickChannels();
     renderHomeScenesStrip();
+    if (quickFocus && state.tab === 'home' && getFocusScope() === document) {
+      const channel = [...$('home-quick-channels').querySelectorAll('[data-tvch]')].find((b) => b.dataset.tvch === quickFocus);
+      if (channel) setFocus(channel);
+    }
 
-    $('view-home').querySelectorAll('[data-dock]').forEach((btn) => {
-      btn.onclick = () => {
-        const target = btn.dataset.dock;
-        if (target === 'screensaver') startScreensaver();
-        else switchTab(target);
-      };
-    });
     $('view-home').querySelectorAll('[data-item-id]').forEach((card) => {
       card.onclick = () => openDetail(card.dataset.itemId);
     });
+  }
+
+  function renderHomeQuickChannels() {
+    const host = $('home-quick-channels');
+    const channels = state.livetv.channels.filter((ch) => ch.stream_url).slice(0, 8);
+    if (!host || !channels.length) return;
+    host.classList.remove('hidden');
+    host.innerHTML = `
+      <div class="section-header"><h2 class="section-title">TV Direct · Accès rapide</h2></div>
+      <div class="quick-channels-row">
+        ${channels.map((ch) => `
+          <button class="home-channel-pill" data-focus data-tvch="${esc(ch.id)}" style="--card-accent:${esc(accentColor(ch.accent))}">
+            ${channelMonogram(ch)} <span>${esc(ch.name)}</span> ${channelStatusDot(ch.id)}
+          </button>
+        `).join('')}
+      </div>
+    `;
+    bindChannelButtons(host);
   }
 
   function renderHomeScenesStrip() {
@@ -818,53 +877,135 @@
   // ---------------------------------------------------------------------------
   // View 1B: TV Direct (IPTV FR HLS)
   // ---------------------------------------------------------------------------
-  async function renderLiveTv() {
-    if (!state.livetv.channels.length) {
-      try {
-        const res = await apiGet('/api/iptv/channels');
-        state.livetv.channels = res.channels || [];
-      } catch (_) {}
+  function loadLiveChannels() {
+    const live = state.livetv;
+    if (live.loaded) return Promise.resolve(live.channels);
+    if (!live.catalogRequest) {
+      live.error = '';
+      live.catalogRequest = apiGet('/api/iptv/channels').then((res) => {
+        live.channels = res.channels || [];
+        live.loaded = true;
+        renderHomeQuickChannels();
+      }).catch((err) => {
+        live.error = err.message;
+      }).then(() => {
+        live.catalogRequest = null;
+        if (state.tab === 'livetv') renderLiveTv();
+        return live.channels;
+      });
     }
-    const chs = state.livetv.channels;
-    const cats = ['Tout', ...new Set(chs.map((c) => c.category))];
-    const filtered = state.livetv.category === 'Tout' ? chs : chs.filter((c) => c.category === state.livetv.category);
+    return live.catalogRequest;
+  }
 
-    $('view-livetv').innerHTML = `
+  function loadLiveHealth() {
+    const live = state.livetv;
+    if (live.healthRequest || Date.now() - live.healthCheckedAt < 60000) return;
+    live.healthRequest = apiGet('/api/iptv/health').then((res) => {
+      live.health = new Map((res.channels || []).map((ch) => [String(ch.id), ch]));
+      live.healthCheckedAt = Date.now();
+      document.querySelectorAll('[data-tvch] .channel-status-dot').forEach((dot) => {
+        const status = live.health.get(dot.closest('[data-tvch]').dataset.tvch);
+        const label = channelStatusLabel(status);
+        dot.classList.toggle('online', status?.online === true);
+        dot.classList.toggle('offline', status?.online === false);
+        dot.classList.toggle('hidden', !label);
+        dot.title = label;
+        dot.setAttribute('aria-label', label);
+      });
+    }).catch(() => {}).finally(() => { live.healthRequest = null; });
+  }
+
+  function channelStatusLabel(status) {
+    if (status?.online === false) return 'Flux indisponible au dernier contrôle';
+    if (status?.online !== true) return '';
+    return Number.isFinite(status.latency_ms) ? `Flux disponible · ${status.latency_ms} ms` : 'Flux disponible';
+  }
+
+  function channelStatusDot(id) {
+    const status = state.livetv.health.get(String(id));
+    const label = channelStatusLabel(status);
+    const className = status?.online === true ? 'online' : status?.online === false ? 'offline' : 'hidden';
+    return `<span class="channel-status-dot ${className}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
+  }
+
+  function channelMonogram(ch) {
+    return `<span class="channel-monogram" aria-hidden="true">${esc(ch.short || (ch.name || '').slice(0, 3))}</span>`;
+  }
+
+  function bindChannelButtons(host) {
+    host.querySelectorAll('[data-tvch]').forEach((b) => {
+      b.onclick = () => {
+        setFocus(b);
+        playChannelById(b.dataset.tvch);
+      };
+    });
+  }
+
+  function renderLiveTv() {
+    const live = state.livetv;
+    const host = $('view-livetv');
+    const cats = ['Tout', ...[...new Set(live.channels.map((ch) => ch.category).filter(Boolean))]
+      .filter((cat) => cat !== 'Tout').sort((a, b) => a.localeCompare(b, 'fr'))];
+    const filtered = live.category === 'Tout' ? live.channels : live.channels.filter((ch) => ch.category === live.category);
+    const focusCategory = host.contains(state.focusedEl) && state.focusedEl.dataset.tvcat;
+
+    host.innerHTML = `
       <div class="toolbar">
         ${cats.map((cat) => `
-          <button class="glass-btn sm ${state.livetv.category === cat ? 'active' : ''}" data-focus data-tvcat="${esc(cat)}">${esc(cat)}</button>
+          <button class="glass-btn sm ${live.category === cat ? 'active' : ''}" data-focus data-tvcat="${esc(cat)}" aria-pressed="${live.category === cat}">${esc(cat)}</button>
         `).join('')}
       </div>
       <div class="grid-4" style="grid-template-columns: repeat(5, minmax(0, 1fr));">
         ${filtered.map((ch) => `
-          <button class="radio-card" data-focus data-tvch="${esc(ch.id)}" style="--card-accent:${esc(ch.accent)}; min-height:160px;">
-            <span class="radio-badge">DIRECT · ${esc(ch.quality)}</span>
+          <button class="radio-card" data-focus data-tvch="${esc(ch.id)}" style="--card-accent:${esc(accentColor(ch.accent))}; min-height:160px;">
+            <span class="radio-badge">DIRECT${ch.quality ? ` · ${esc(ch.quality)}` : ''} ${channelStatusDot(ch.id)}</span>
+            ${channelMonogram(ch)}
             <div>
               <div class="glass-card-title" style="font-size:21px;">${esc(ch.name)}</div>
               <div class="glass-card-sub">${esc(ch.category)}</div>
             </div>
           </button>
-        `).join('')}
+        `).join('') || `<div class="glass-card" style="grid-column:1/-1;" role="status">${live.error
+          ? `Chaînes indisponibles · ${esc(live.error)} <button id="live-reload" class="glass-btn sm" data-focus>Réessayer</button>`
+          : live.loaded ? 'Aucune chaîne disponible.' : 'Chargement des chaînes…'}</div>`}
       </div>
     `;
-    $('view-livetv').querySelectorAll('[data-tvcat]').forEach((b) => {
-      b.onclick = () => { state.livetv.category = b.dataset.tvcat; renderLiveTv(); };
-    });
-    $('view-livetv').querySelectorAll('[data-tvch]').forEach((b) => {
+    host.querySelectorAll('[data-tvcat]').forEach((b) => {
       b.onclick = () => {
-        const ch = chs.find((x) => x.id === b.dataset.tvch);
-        if (ch) playLiveChannel(ch);
+        setFocus(b);
+        live.category = b.dataset.tvcat;
+        renderLiveTv();
       };
+      if (b.dataset.tvcat === focusCategory) setFocus(b);
     });
+    if ($('live-reload')) $('live-reload').onclick = () => {
+      loadLiveChannels();
+      loadLiveHealth();
+      renderLiveTv();
+    };
+    bindChannelButtons(host);
+    if (state.tab === 'livetv') ensureFocus();
   }
 
-  function playLiveChannel(ch) {
+  async function playChannelById(channelId) {
+    const request = ++state.player.request;
+    const live = state.livetv;
+    const channels = live.loaded ? live.channels : await loadLiveChannels();
+    if (request !== state.player.request) return;
+    const ch = channels.find((entry) => String(entry.id) === String(channelId));
+    if (!ch?.stream_url) {
+      showToast('TV Direct', 'Chaîne indisponible', 'amber', 4);
+      return;
+    }
+
+    live.lastChannelId = String(ch.id);
+    loadLiveHealth();
     stopAudioStream();
     startPlayerWithSession({
       item: {
         id: `iptv_${ch.id}`,
         name: ch.name,
-        series_name: `TV Direct · ${ch.category}`,
+        series_name: ch.category ? `TV Direct · ${ch.category}` : 'TV Direct',
         poster_url: '',
         backdrop_url: '',
         runtime_seconds: 0,
@@ -876,10 +1017,63 @@
       subtitle_tracks: [],
       trickplay: null,
       next_episode: null,
-      is_youtube: true,
       is_live: true,
-      sponsorblock: [],
+      channel_id: String(ch.id),
+      quality: ch.quality,
     }, 0);
+  }
+
+  async function zapChannel(delta) {
+    const live = state.livetv;
+    const request = ++state.player.request;
+    loadLiveHealth();
+    const channels = live.loaded ? live.channels : await loadLiveChannels();
+    if (request !== state.player.request) return;
+    if (channels.length) {
+      const current = state.player.session?.channel_id || live.lastChannelId;
+      let index = channels.findIndex((ch) => String(ch.id) === current);
+      if (index < 0 && delta < 0) index = 0;
+      for (let step = 0; step < channels.length; step += 1) {
+        index = (index + delta + channels.length) % channels.length;
+        const ch = channels[index];
+        if (String(ch.id) === current || !ch.stream_url || live.health.get(String(ch.id))?.online === false) continue;
+        return playChannelById(ch.id);
+      }
+    }
+    showToast('TV Direct', 'Aucune autre chaîne disponible', 'amber', 4);
+  }
+
+  function toggleZapDrawer(force) {
+    const drawer = $('zap-drawer');
+    if (!drawer) return;
+    const open = state.player.session?.is_live && (force ?? !overlayVisible('zap-drawer'));
+    drawer.classList.toggle('hidden', !open);
+    $('osd-zap-btn')?.setAttribute('aria-expanded', String(Boolean(open)));
+    if (!open) {
+      if (state.player.open) {
+        wakePlayerOsd();
+        if (getFocusScope() === $('player-osd') && $('osd-zap-btn')) setFocus($('osd-zap-btn'));
+        else ensureFocus();
+      }
+      return;
+    }
+    const current = state.player.session.channel_id;
+    drawer.innerHTML = `
+      <div class="section-header"><h2 class="section-title">Chaînes en direct</h2>
+        <button id="zap-close" class="glass-btn sm" data-focus>${ico('x', 'ico-sm')} Fermer</button>
+      </div>
+      <div class="zap-list">
+        ${state.livetv.channels.map((ch) => `
+          <button class="zap-item ${String(ch.id) === current ? 'active' : ''}" data-focus data-tvch="${esc(ch.id)}" style="--card-accent:${esc(accentColor(ch.accent))}" ${String(ch.id) === current ? 'aria-current="true"' : ''}>
+            ${channelMonogram(ch)} <span>${esc(ch.name)}</span> ${channelStatusDot(ch.id)}
+          </button>
+        `).join('')}
+      </div>
+    `;
+    $('zap-close').onclick = () => toggleZapDrawer(false);
+    bindChannelButtons(drawer);
+    wakePlayerOsd();
+    setFocus(drawer.querySelector('[aria-current]') || $('zap-close'));
   }
 
   // ---------------------------------------------------------------------------
@@ -912,6 +1106,7 @@
 
   async function loadCinemaLibrary() {
     const c = state.cinema;
+    const request = ++c.libraryRequest;
     const qs = new URLSearchParams({
       media_type: c.mediaType,
       filter_mode: c.filterMode,
@@ -919,9 +1114,21 @@
       query: c.query,
       limit: '70',
     });
-    const res = await apiGet(`/api/jellyfin/library?${qs.toString()}`);
-    c.items = res.items || [];
-    drawCinemaView();
+    try {
+      const res = await apiGet(`/api/jellyfin/library?${qs.toString()}`);
+      if (request !== c.libraryRequest) return;
+      c.items = res.items || [];
+      drawCinemaView();
+    } catch (err) {
+      if (request === c.libraryRequest && state.tab === 'cinema') showToast('Cinéma', err.message, 'red', 4);
+    }
+  }
+
+  function submitCinemaSearch(query) {
+    state.cinema.query = query.trim();
+    if ($('cinema-search-input')) $('cinema-search-input').value = state.cinema.query;
+    if (state.cinema.seerrMode) loadSeerrDiscover();
+    else loadCinemaLibrary();
   }
 
   async function triggerAiRecommend() {
@@ -939,6 +1146,8 @@
 
   function drawCinemaView() {
     const c = state.cinema;
+    const view = $('view-cinema');
+    const keyboardFocused = state.focusedEl?.id === 'cinema-kbd-btn';
     const filters = [
       { label: 'Tout', type: 'All', mode: 'all' },
       { label: 'Films', type: 'Movie', mode: 'all' },
@@ -948,7 +1157,7 @@
       { label: 'Non vus', type: 'All', mode: 'unwatched' },
     ];
 
-    $('view-cinema').innerHTML = `
+    view.innerHTML = `
       <div class="toolbar">
         ${filters.map((f, idx) => {
           const active = !c.seerrMode && c.mediaType === f.type && c.filterMode === f.mode && !c.genre;
@@ -956,6 +1165,7 @@
         }).join('')}
         <button id="cinema-seerr-btn" class="glass-btn sm ${c.seerrMode ? 'teal' : ''}" data-focus>${ico('globe', 'ico-sm')} Découvrir (Seerr)</button>
         <input id="cinema-search-input" class="search-input" data-focus type="text" placeholder="Rechercher un film ou une série…" value="${esc(c.query)}" />
+        <button id="cinema-kbd-btn" class="glass-btn sm" data-focus>${ico('keyboard', 'ico-sm')} Clavier TV</button>
         <button id="cinema-ai-btn" class="glass-btn sm purple" data-focus>${c.aiLoading ? `${ico('loader', 'ico-sm ico-spin')} Qwen3.5 réfléchit…` : `${ico('sparkles', 'ico-sm')} Que regarder ? (IA)`}</button>
       </div>
 
@@ -983,7 +1193,7 @@
             ` : `
               <div class="grid-posters">
                 ${(c.seerrData.items || []).map((s) => `
-                  <button class="poster-card" data-focus data-seerr-id="${s.id}" data-seerr-type="${esc(s.media_type)}" data-seerr-title="${esc(s.title)}">
+                  <button class="poster-card" data-focus data-seerr-id="${esc(s.id)}" data-seerr-type="${esc(s.media_type)}" data-seerr-title="${esc(s.title)}">
                     <div class="poster-thumb">
                       ${s.poster_url ? `<img src="${esc(s.poster_url)}" loading="lazy" alt="" />` : ''}
                       <span class="poster-badge">${s.status >= 4 ? 'Dispo' : (s.status >= 2 ? 'Demandé' : 'Demander')}</span>
@@ -1055,12 +1265,11 @@
       };
     });
     $('cinema-ai-btn').onclick = () => triggerAiRecommend();
+    $('cinema-kbd-btn').onclick = () => openTvKeyboard('cinema');
+    if (keyboardFocused && getFocusScope() === document && state.tab === 'cinema') setFocus($('cinema-kbd-btn'));
     const inp = $('cinema-search-input');
     inp.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        c.query = inp.value;
-        loadCinemaLibrary();
-      }
+      if (ev.key === 'Enter') submitCinemaSearch(inp.value);
     });
     inp.addEventListener('input', () => {
       c.query = inp.value;
@@ -1074,22 +1283,27 @@
   // Item Detail Modal + Seasons/Episodes
   // ---------------------------------------------------------------------------
   async function openDetail(itemId) {
+    const request = ++state.detailRequest;
     state.detailOpen = true;
     const modal = $('detail-modal');
     modal.classList.remove('hidden');
     modal.innerHTML = `<div class="glass-card">Chargement…</div>`;
     try {
-      const item = await apiGet(`/api/jellyfin/item/${itemId}`);
+      const item = await apiGet(`/api/jellyfin/item/${encodeURIComponent(itemId)}`);
+      if (request !== state.detailRequest) return;
       state.detailItem = item;
       renderDetailModal();
       ensureFocus();
     } catch (err) {
+      if (request !== state.detailRequest) return;
       modal.innerHTML = `<div class="glass-card"><div class="glass-card-title">Erreur</div><div class="glass-card-sub">${esc(err.message)}</div><button class="glass-btn" data-focus id="detail-close-err">Fermer</button></div>`;
       $('detail-close-err').onclick = closeDetail;
+      ensureFocus();
     }
   }
 
   function closeDetail() {
+    state.detailRequest += 1;
     state.detailOpen = false;
     $('detail-modal').classList.add('hidden');
     ensureFocus();
@@ -1111,11 +1325,11 @@
             <button class="landscape-card" data-focus data-ep-play="${esc(ep.id)}">
               <div class="landscape-thumb">
                 <img src="${esc(ep.poster_url || d.backdrop_url)}" loading="lazy" alt="" />
-                ${ep.played_percentage > 1 ? `<div class="poster-progress"><span style="width:${ep.played_percentage}%"></span></div>` : ''}
-                <span class="poster-badge">E${String(ep.episode_number || 1).padStart(2, '0')}</span>
+                ${ep.played_percentage > 1 ? `<div class="poster-progress"><span style="width:${Math.min(100, Number(ep.played_percentage))}%"></span></div>` : ''}
+                <span class="poster-badge">E${esc(String(ep.episode_number || 1).padStart(2, '0'))}</span>
               </div>
               <div class="poster-title">${esc(ep.name)}</div>
-              <div class="poster-meta">${ep.runtime_minutes ? `${ep.runtime_minutes} min` : ''}</div>
+              <div class="poster-meta">${ep.runtime_minutes ? `${esc(ep.runtime_minutes)} min` : ''}</div>
             </button>
           `).join('')}
         </div>
@@ -1131,14 +1345,14 @@
         </div>
       </div>
 
-      <div class="detail-hero" style="background: linear-gradient(90deg, rgba(8,12,20,0.95) 0%, rgba(8,12,20,0.72) 55%, rgba(8,12,20,0.45) 100%), url('${esc(d.backdrop_url)}') center/cover;">
+      <div class="detail-hero" style="background: linear-gradient(90deg, rgba(8,12,20,0.95) 0%, rgba(8,12,20,0.72) 55%, rgba(8,12,20,0.45) 100%), ${esc(cssUrl(d.backdrop_url))} center/cover;">
         <img class="detail-poster" src="${esc(d.poster_url || d.backdrop_url)}" alt="" />
         <div style="display:flex; flex-direction:column; gap:14px; position:relative; z-index:2;">
           <div class="hero-badges">
             <span class="badge-glass accent">${d.type === 'Series' ? 'SÉRIE' : 'FILM'}</span>
-            ${d.year ? `<span class="badge-glass">${d.year}</span>` : ''}
-            ${d.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${d.rating}</span>` : ''}
-            ${d.runtime_minutes ? `<span class="badge-glass">${d.runtime_minutes} min</span>` : ''}
+            ${d.year ? `<span class="badge-glass">${esc(d.year)}</span>` : ''}
+            ${d.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${esc(d.rating)}</span>` : ''}
+            ${d.runtime_minutes ? `<span class="badge-glass">${esc(d.runtime_minutes)} min</span>` : ''}
             ${(d.genres || []).slice(0, 3).map((g) => `<span class="badge-glass">${esc(g)}</span>`).join('')}
           </div>
           <h1 class="hero-title" style="font-size:44px;">${esc(d.name)}</h1>
@@ -1184,7 +1398,8 @@
 
   function wakePlayerOsd() {
     $('player-osd').classList.remove('osd-hidden');
-    if (state.osdTimer) clearTimeout(state.osdTimer);
+    clearTimeout(state.osdTimer);
+    if (state.player.embedded || overlayVisible('zap-drawer') || overlayVisible('player-error-card')) return;
     state.osdTimer = setTimeout(() => {
       if (state.player.open && !$('tv-video').paused && $('track-picker').classList.contains('hidden')) {
         $('player-osd').classList.add('osd-hidden');
@@ -1203,20 +1418,22 @@
   }
 
   async function playJellyfinItem(itemId, audioIndex = null, subtitleIndex = null, resumeAt = null) {
+    const request = ++state.player.request;
     stopAudioStream();
     try {
       const qs = new URLSearchParams();
       if (audioIndex !== null) qs.set('audio_index', String(audioIndex));
       if (subtitleIndex !== null) qs.set('subtitle_index', String(subtitleIndex));
-      const session = await apiGet(`/api/jellyfin/play/${itemId}?${qs.toString()}`);
-      startPlayerWithSession(session, resumeAt);
+      const session = await apiGet(`/api/jellyfin/play/${encodeURIComponent(itemId)}?${qs.toString()}`);
+      if (request === state.player.request) startPlayerWithSession(session, resumeAt);
     } catch (err) {
-      showToast('Lecture impossible', err.message, 'red', 5);
+      if (request === state.player.request) showToast('Lecture impossible', err.message, 'red', 5);
     }
   }
 
   function playWebVideo(video) {
     stopAudioStream();
+    const src = video.proxy_url || video.stream_url;
     const session = {
       item: {
         id: video.id || 'web',
@@ -1228,7 +1445,9 @@
         position_seconds: 0,
       },
       mode: video.is_hls ? 'hls' : 'direct',
-      stream_url: video.stream_url,
+      stream_url: src,
+      embed_url: video.embed_url,
+      needs_embed: video.needs_embed || !src,
       audio_tracks: [],
       subtitle_tracks: [],
       trickplay: null,
@@ -1239,20 +1458,135 @@
     startPlayerWithSession(session, 0);
   }
 
+  function reportJellyfinProgress(session, position, paused, event) {
+    if (!session || session.is_youtube || session.is_live) return;
+    apiPost('/api/jellyfin/progress', {
+      item_id: session.item.id,
+      media_source_id: session.media_source_id,
+      play_session_id: session.play_session_id,
+      position_seconds: position,
+      is_paused: paused,
+      event,
+    }).catch(() => {});
+  }
+
+  function setPlayerBuffering(show, label = 'Chargement du flux…') {
+    $('player-buffering')?.classList.toggle('hidden', !show);
+    if (show && $('player-buffering-label')) $('player-buffering-label').textContent = label;
+  }
+
+  function stopPlayerMedia() {
+    const p = state.player;
+    p.mediaEvents?.abort();
+    p.mediaEvents = null;
+    if (p.hls) {
+      const hls = p.hls;
+      p.hls = null;
+      hls.destroy();
+    }
+    const video = $('tv-video');
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+
+  function setEmbedMode(embedUrl = '') {
+    const p = state.player;
+    const frame = $('yt-embed-frame');
+    p.embedded = Boolean(embedUrl);
+    if (frame) {
+      frame.classList.toggle('hidden', !p.embedded);
+      if (p.embedded) frame.title = p.session.item.name || 'Lecteur YouTube';
+      frame.src = embedUrl || 'about:blank';
+    }
+    $('tv-video').classList.toggle('hidden', p.embedded);
+    const osd = $('player-osd');
+    osd.querySelector('.osd-bottom').classList.toggle('hidden', p.embedded);
+    osd.querySelector('.osd-top').style.pointerEvents = p.embedded ? 'none' : '';
+    $('player-back').style.pointerEvents = p.embedded ? 'auto' : '';
+  }
+
+  function enterEmbeddedPlayer(session) {
+    if (!session.embed_url || !$('yt-embed-frame')) return false;
+    let url;
+    try { url = new URL(session.embed_url); } catch (_) { return false; }
+    if (url.origin !== 'https://www.youtube-nocookie.com' || !url.pathname.startsWith('/embed/')) return false;
+
+    stopPlayerMedia();
+    setPlayerBuffering(false);
+    $('player-error-card')?.classList.add('hidden');
+    setEmbedMode(url.href);
+    $('osd-end-time').textContent = '';
+    pushTvState({ playback_state: 'playing' });
+    wakePlayerOsd();
+    setFocus($('player-back'));
+    return true;
+  }
+
+  function showPlayerError(session, message, resumeAt) {
+    if (state.player.session !== session) return;
+    const position = $('tv-video').currentTime || resumeAt;
+    stopPlayerMedia();
+    setPlayerBuffering(false);
+    toggleZapDrawer(false);
+    $('track-picker').classList.add('hidden');
+    $('player-trickplay').classList.add('hidden');
+    $('next-ep-card').classList.add('hidden');
+    pushTvState({ playback_state: 'paused', position });
+
+    const card = $('player-error-card');
+    if (!card) {
+      showToast('Lecture impossible', message, 'red', 5);
+      wakePlayerOsd();
+      return;
+    }
+    card.innerHTML = `
+      ${ico('alert-circle')}
+      <h2>Lecture impossible</h2>
+      <p role="status">${esc(message)}</p>
+      <div class="error-actions">
+        <button id="player-error-retry" class="glass-btn primary" data-focus>${ico('refresh', 'ico-sm')} Réessayer</button>
+        ${session.is_live ? '<button id="player-error-next" class="glass-btn" data-focus>Chaîne suivante</button>' : ''}
+        ${session.embed_url ? '<button id="player-error-embed" class="glass-btn" data-focus>Lecteur intégré</button>' : ''}
+        <button id="player-error-back" class="glass-btn" data-focus>Retour</button>
+      </div>
+    `;
+    $('player-error-retry').onclick = () => startPlayerWithSession(session, position);
+    $('player-error-back').onclick = () => closePlayer();
+    if ($('player-error-next')) $('player-error-next').onclick = () => zapChannel(1);
+    if ($('player-error-embed')) $('player-error-embed').onclick = () => {
+      if (!enterEmbeddedPlayer(session)) showToast('YouTube', 'Lecteur intégré indisponible', 'amber', 4);
+    };
+    card.classList.remove('hidden');
+    wakePlayerOsd();
+    ensureFocus();
+  }
+
   function startPlayerWithSession(session, resumeOverride = null) {
     const p = state.player;
+    const previous = p.session;
+    if (previous !== session) reportJellyfinProgress(previous, $('tv-video').currentTime || state.tv.position || 0, true, 'stop');
+    p.request += 1;
+    stopPlayerMedia();
+    setEmbedMode();
+
     p.open = true;
     p.session = session;
-    p.isYouTube = Boolean(session.is_youtube);
     p.nextCardShown = false;
     p.lastProgressSent = 0;
 
-    if (p.hls) { p.hls.destroy(); p.hls = null; }
-
-    const overlay = $('player-overlay');
-    overlay.classList.remove('hidden');
+    $('player-overlay').classList.remove('hidden');
+    $('zap-drawer')?.classList.add('hidden');
+    $('player-error-card')?.classList.add('hidden');
     $('next-ep-card').classList.add('hidden');
     $('track-picker').classList.add('hidden');
+    $('player-trickplay').classList.add('hidden');
+    const zap = $('osd-zap-btn');
+    zap?.classList.toggle('hidden', !session.is_live);
+    zap?.setAttribute('aria-expanded', 'false');
+    for (const id of ['osd-rew', 'osd-fwd', 'osd-audio-btn', 'osd-subs-btn']) {
+      $(id).classList.toggle('hidden', Boolean(session.is_live));
+    }
 
     const item = session.item;
     $('osd-title').textContent = item.name || 'Lecture';
@@ -1262,54 +1596,17 @@
 
     const video = $('tv-video');
     video.querySelectorAll('track').forEach((t) => t.remove());
-
-    (session.subtitle_tracks || []).forEach((st) => {
-      const tr = document.createElement('track');
-      tr.kind = 'subtitles';
-      tr.label = st.title;
-      tr.srclang = st.language || 'fr';
-      tr.src = st.url;
-      video.appendChild(tr);
-    });
-
-    const startPos = resumeOverride !== null ? resumeOverride : (item.position_seconds > 12 ? item.position_seconds : 0);
-
-    if (session.mode === 'hls' && window.Hls && window.Hls.isSupported()) {
-      const hls = new window.Hls({ startPosition: startPos > 0 ? startPos : -1, maxBufferLength: 35 });
-      p.hls = hls;
-      hls.loadSource(session.stream_url);
-      hls.attachMedia(video);
-      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(() => {});
-      });
-    } else {
-      video.src = session.stream_url;
-      video.addEventListener('loadedmetadata', () => {
-        if (startPos > 0 && startPos < (video.duration || Infinity)) {
-          video.currentTime = startPos;
-        }
-        video.play().catch(() => {});
-      }, { once: true });
-    }
+    const startPos = resumeOverride ?? (item.position_seconds > 12 ? item.position_seconds : 0);
+    $('osd-playpause').textContent = 'Lire';
+    updatePlayerTimeline(session, startPos, item.runtime_seconds || 0);
 
     if (startPos > 15 && resumeOverride === null) {
       showToast('Reprise de lecture', `À ${fmtDur(startPos)}`, 'teal', 4);
     }
-
-    if (!p.isYouTube) {
-      apiPost('/api/jellyfin/progress', {
-        item_id: item.id,
-        media_source_id: session.media_source_id,
-        play_session_id: session.play_session_id,
-        position_seconds: startPos,
-        is_paused: false,
-        event: 'start',
-      }).catch(() => {});
-    }
-
+    if (previous !== session) reportJellyfinProgress(session, startPos, false, 'start');
     pushTvState({
       playback_state: 'playing',
-      source_type: p.isYouTube ? 'youtube' : 'jellyfin',
+      source_type: session.is_live ? 'livetv' : session.is_youtube ? 'youtube' : 'jellyfin',
       title: item.name,
       subtitle: $('osd-subtitle').textContent,
       series_name: item.series_name || '',
@@ -1323,37 +1620,129 @@
       subtitle_tracks: session.subtitle_tracks || [],
     });
 
+    if (session.needs_embed && enterEmbeddedPlayer(session)) return;
+    const srcUrl = String(session.stream_url || '');
+    let source;
+    try { source = new URL(srcUrl, window.location.href); } catch (_) {}
+    if (!srcUrl || !source || !['http:', 'https:'].includes(source.protocol)) {
+      showPlayerError(session, 'Aucun flux vidéo disponible.', startPos);
+      return;
+    }
+    const isSameOrigin = (String(srcUrl).startsWith('/') || srcUrl.startsWith(window.location.origin))
+      && source.origin === window.location.origin;
+    if (isSameOrigin) video.crossOrigin = 'anonymous';
+    else video.removeAttribute('crossorigin');
+
+    (session.subtitle_tracks || []).forEach((st) => {
+      const tr = document.createElement('track');
+      tr.kind = 'subtitles';
+      tr.label = st.title;
+      tr.srclang = st.language || 'fr';
+      tr.src = st.url;
+      video.appendChild(tr);
+    });
+
+    const mediaEvents = new AbortController();
+    p.mediaEvents = mediaEvents;
+    const options = { signal: mediaEvents.signal };
+    const tryPlay = () => {
+      if (p.mediaEvents !== mediaEvents) return;
+      video.play().catch((err) => {
+        if (p.mediaEvents === mediaEvents && err.name === 'NotAllowedError') {
+          setPlayerBuffering(false);
+          wakePlayerOsd();
+        }
+      });
+    };
+    for (const event of ['waiting', 'stalled', 'loadstart']) {
+      video.addEventListener(event, () => setPlayerBuffering(true), options);
+    }
+    for (const event of ['playing', 'canplay', 'loadeddata']) {
+      video.addEventListener(event, () => setPlayerBuffering(false), options);
+    }
+    video.addEventListener('error', () => {
+      if (video.error && !enterEmbeddedPlayer(session)) {
+        showPlayerError(session, 'Le flux vidéo a été interrompu ou ne peut pas être décodé.', startPos);
+      }
+    }, options);
+    setPlayerBuffering(true);
     wakePlayerOsd();
     setFocus($('osd-playpause'));
+
+    const Hls = window.Hls;
+    if (session.mode === 'hls' && Hls?.isSupported()) {
+      const hls = new Hls({
+        startPosition: startPos > 0 ? startPos : -1,
+        maxBufferLength: 35,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 10,
+        maxBufferHole: 1.5,
+        manifestLoadingTimeOut: 15000,
+        fragLoadingTimeOut: 25000,
+        fragLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+      });
+      p.hls = hls;
+      let networkRetries = 0;
+      let mediaRetries = 0;
+      let manifestParsed = false;
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        manifestParsed = true;
+        tryPlay();
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (p.hls !== hls || !data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (networkRetries < 3) {
+            networkRetries += 1;
+            setPlayerBuffering(true, 'Reconnexion au flux…');
+            // startLoad restarts the stream controllers after a manifest has been loaded.
+            if (!manifestParsed) hls.loadSource(srcUrl);
+            hls.startLoad();
+          } else {
+            showPlayerError(session, 'Le flux ne répond plus.', startPos);
+          }
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1;
+          setPlayerBuffering(true, 'Reprise de la lecture…');
+          hls.recoverMediaError();
+        } else if (!enterEmbeddedPlayer(session)) {
+          showPlayerError(session, 'Le flux vidéo ne peut pas être décodé.', startPos);
+        }
+      });
+      hls.loadSource(srcUrl);
+      hls.attachMedia(video);
+    } else {
+      video.addEventListener('loadedmetadata', () => {
+        if (startPos > 0 && startPos < (video.duration || Infinity)) {
+          video.currentTime = startPos;
+        }
+        tryPlay();
+      }, { ...options, once: true });
+      video.src = srcUrl;
+    }
   }
 
   function closePlayer(endedNaturally = false) {
     const p = state.player;
     if (!p.open) return;
-    const video = $('tv-video');
-    const pos = video.currentTime || 0;
-
-    if (p.session && !p.isYouTube) {
-      apiPost('/api/jellyfin/progress', {
-        item_id: p.session.item.id,
-        media_source_id: p.session.media_source_id,
-        play_session_id: p.session.play_session_id,
-        position_seconds: pos,
-        is_paused: true,
-        event: 'stop',
-      }).catch(() => {});
-    }
-
-    video.pause();
-    if (p.hls) { p.hls.destroy(); p.hls = null; }
-    video.removeAttribute('src');
-    video.load();
-
+    reportJellyfinProgress(p.session, $('tv-video').currentTime || state.tv.position || 0, true, 'stop');
+    p.request += 1;
     p.open = false;
     p.session = null;
+    stopPlayerMedia();
+    setEmbedMode();
+    clearTimeout(state.osdTimer);
     $('player-overlay').classList.add('hidden');
     $('next-ep-card').classList.add('hidden');
     $('track-picker').classList.add('hidden');
+    $('player-trickplay').classList.add('hidden');
+    $('zap-drawer')?.classList.add('hidden');
+    $('osd-zap-btn')?.setAttribute('aria-expanded', 'false');
+    $('player-error-card')?.classList.add('hidden');
+    setPlayerBuffering(false);
 
     pushTvState({
       playback_state: 'idle',
@@ -1369,8 +1758,9 @@
 
   function togglePlayPause() {
     if (state.player.open) {
+      if (!state.player.mediaEvents) return;
       const v = $('tv-video');
-      if (v.paused) v.play();
+      if (v.paused) v.play().catch(() => {});
       else v.pause();
       wakePlayerOsd();
       return;
@@ -1382,8 +1772,24 @@
     }
   }
 
+  function updatePlayerTimeline(session, current, duration) {
+    if (session.is_live) {
+      $('osd-progress-fill').style.width = '100%';
+      $('osd-time-cur').textContent = session.quality ? `DIRECT · ${session.quality}` : 'DIRECT';
+      $('osd-time-rem').textContent = current > 0 ? fmtDur(current) : '';
+      $('osd-end-time').textContent = 'En direct';
+      return;
+    }
+    const remaining = Math.max(0, duration - current);
+    $('osd-progress-fill').style.width = `${duration > 0 ? Math.min(100, (current / duration) * 100) : 0}%`;
+    $('osd-time-cur').textContent = fmtDur(current);
+    $('osd-time-rem').textContent = duration > 0 ? `-${fmtDur(remaining)}` : '';
+    $('osd-end-time').textContent = duration > 0 ? `Se termine à ${fmtEndTime(remaining)}` : '';
+  }
+
   function initPlayerEvents() {
     const video = $('tv-video');
+    $('player-buffering')?.setAttribute('role', 'status');
     $('player-back').onclick = () => closePlayer(false);
     $('osd-playpause').onclick = togglePlayPause;
     $('osd-rew').onclick = () => { video.currentTime = Math.max(0, video.currentTime - 10); wakePlayerOsd(); };
@@ -1391,8 +1797,14 @@
     $('osd-cinema-btn').onclick = () => callHA('script', 'routine_cinema', {});
     $('osd-audio-btn').onclick = () => openTrackPicker('audio');
     $('osd-subs-btn').onclick = () => openTrackPicker('subs');
+    const zap = $('osd-zap-btn');
+    if (zap) {
+      zap.setAttribute('aria-controls', 'zap-drawer');
+      zap.onclick = () => toggleZapDrawer();
+    }
 
     $('osd-progress-wrap').addEventListener('click', (ev) => {
+      if (!state.player.mediaEvents || state.player.session.is_live) return;
       const rect = ev.currentTarget.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
       const dur = video.duration || state.player.session?.item?.runtime_seconds || 0;
@@ -1417,7 +1829,7 @@
       const row = Math.floor(localIdx / tp.tile_width);
       const scale = 240 / tp.width;
       const thumb = $('trickplay-thumb');
-      thumb.style.backgroundImage = `url('${tp.url_template.replace('{index}', String(tileIdx))}')`;
+      thumb.style.backgroundImage = cssUrl(tp.url_template.replace('{index}', String(tileIdx)));
       thumb.style.backgroundSize = `${tp.tile_width * 240}px ${tp.tile_height * tp.height * scale}px`;
       thumb.style.backgroundPosition = `-${col * 240}px -${row * tp.height * scale}px`;
       $('trickplay-time').textContent = fmtDur(sec);
@@ -1426,55 +1838,29 @@
     $('osd-progress-wrap').addEventListener('mouseleave', () => $('player-trickplay').classList.add('hidden'));
 
     video.addEventListener('play', () => {
+      if (!state.player.mediaEvents || video.paused) return;
       $('osd-playpause').textContent = 'Pause';
       pushTvState({ playback_state: 'playing', position: video.currentTime || 0 });
     });
     video.addEventListener('pause', () => {
+      if (!state.player.mediaEvents || !video.paused || video.readyState < 1) return;
       $('osd-playpause').textContent = 'Lire';
       pushTvState({ playback_state: 'paused', position: video.currentTime || 0 });
-      if (state.player.session && !state.player.isYouTube) {
-        apiPost('/api/jellyfin/progress', {
-          item_id: state.player.session.item.id,
-          media_source_id: state.player.session.media_source_id,
-          play_session_id: state.player.session.play_session_id,
-          position_seconds: video.currentTime || 0,
-          is_paused: true,
-          event: 'progress',
-        }).catch(() => {});
-      }
+      reportJellyfinProgress(state.player.session, video.currentTime || 0, true, 'progress');
     });
 
     video.addEventListener('timeupdate', () => {
+      if (!state.player.mediaEvents || video.readyState < 1) return;
+      const session = state.player.session;
       const cur = video.currentTime || 0;
-      const isLive = Boolean(state.player.session?.is_live);
-      const dur = isLive ? 0 : (video.duration || state.player.session?.item?.runtime_seconds || 0);
-      if (isLive) {
-        $('osd-progress-fill').style.width = '100%';
-        $('osd-time-cur').textContent = 'DIRECT HD';
-        $('osd-time-rem').textContent = fmtDur(cur);
-        $('osd-end-time').textContent = 'En direct';
-      } else {
-        const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
-        $('osd-progress-fill').style.width = `${pct}%`;
-        $('osd-time-cur').textContent = fmtDur(cur);
-        $('osd-time-rem').textContent = dur > 0 ? `-${fmtDur(dur - cur)}` : '';
-        $('osd-end-time').textContent = dur > 0 ? `Se termine à ${fmtEndTime(dur - cur)}` : '';
-      }
+      const dur = session.is_live ? 0 : (Number.isFinite(video.duration) ? video.duration : session.item.runtime_seconds || 0);
+      updatePlayerTimeline(session, cur, dur);
 
       const now = Date.now();
       if (now - state.player.lastProgressSent > 10000) {
         state.player.lastProgressSent = now;
         pushTvState({ position: cur, duration: dur });
-        if (state.player.session && !state.player.isYouTube) {
-          apiPost('/api/jellyfin/progress', {
-            item_id: state.player.session.item.id,
-            media_source_id: state.player.session.media_source_id,
-            play_session_id: state.player.session.play_session_id,
-            position_seconds: cur,
-            is_paused: video.paused,
-            event: 'progress',
-          }).catch(() => {});
-        }
+        reportJellyfinProgress(session, cur, video.paused, 'progress');
       }
 
       // Next episode prompt in last 25 seconds
@@ -1513,6 +1899,7 @@
     });
 
     video.addEventListener('ended', () => {
+      if (!state.player.mediaEvents || !video.ended) return;
       const nextEp = state.player.session?.next_episode;
       if (nextEp && !state.tv.sleep_at_end_of_episode) {
         playJellyfinItem(nextEp.id);
@@ -1535,7 +1922,7 @@
       picker.innerHTML = `
         <div class="cc-section-title">Pistes Audio</div>
         ${tracks.length ? tracks.map((t) => `
-          <button class="glass-btn sm ${t.index === s.audio_index ? 'primary' : ''}" data-focus data-pick-audio="${t.index}">${esc(t.title)}</button>
+          <button class="glass-btn sm ${t.index === s.audio_index ? 'primary' : ''}" data-focus data-pick-audio="${esc(t.index)}">${esc(t.title)}</button>
         `).join('') : '<div class="glass-card-sub">Une seule piste audio disponible.</div>'}
         <button class="glass-btn sm" data-focus id="close-picker">Fermer</button>
       `;
@@ -1637,8 +2024,8 @@
 
     $('view-music').innerHTML = `
       ${active ? `
-        <div class="music-now-playing" style="border-color:${esc(active.accent || '#38bdf8')};">
-          <div class="music-cover-big" style="background:linear-gradient(135deg, ${esc(active.accent || '#38bdf8')}, #111827);">
+        <div class="music-now-playing" style="border-color:${esc(accentColor(active.accent))};">
+          <div class="music-cover-big" style="background:linear-gradient(135deg, ${esc(accentColor(active.accent))}, #111827);">
             <span>${esc(active.badge || 'LIVE')}</span>
           </div>
           <div>
@@ -1661,7 +2048,7 @@
         </div>
         <div class="grid-4" style="grid-template-columns: repeat(5, minmax(0, 1fr));">
           ${(ov.radios || []).map((r, idx) => `
-            <button class="radio-card" data-focus data-radio="${idx}" style="--card-accent:${esc(r.accent)}">
+            <button class="radio-card" data-focus data-radio="${idx}" style="--card-accent:${esc(accentColor(r.accent))}">
               <span class="radio-badge">${esc(r.badge)}</span>
               <div>
                 <div class="glass-card-title">${esc(r.name)}</div>
@@ -1738,7 +2125,7 @@
               <img src="${esc(a.cover_url)}" style="width:128px; height:90px; border-radius:14px; object-fit:cover; background:#141c2b;" alt="" />
               <div>
                 <div class="glass-card-title">${esc(a.name)}</div>
-                <div class="glass-card-sub">${a.asset_count} photos</div>
+                <div class="glass-card-sub">${esc(a.asset_count)} photos</div>
               </div>
             </button>
           `).join('')}
@@ -1810,7 +2197,7 @@
   function drawSlideshowFrame() {
     const item = state.photos.slideshowItems[state.photos.slideshowIdx];
     if (!item) return;
-    $('slideshow-stage').style.backgroundImage = `url('${item.preview_url}')`;
+    $('slideshow-stage').style.backgroundImage = cssUrl(item.preview_url);
     $('slideshow-date').textContent = item.date || 'Souvenir Immich';
     $('slideshow-location').textContent = item.location || item.description || `${state.photos.slideshowIdx + 1} / ${state.photos.slideshowItems.length}`;
   }
@@ -2061,70 +2448,210 @@
   // ---------------------------------------------------------------------------
   // View 7: YouTube / Vidéo Web
   // ---------------------------------------------------------------------------
-  async function runYoutubeSearch(q) {
-    state.youtube.query = q;
-    state.youtube.loading = true;
+  const YOUTUBE_CATEGORIES = [
+    ['tendances', 'Tendances'], ['documentaires', 'Documentaires'], ['tech', 'Tech'],
+    ['musique', 'Musique'], ['cinema', 'Cinéma'], ['gaming', 'Gaming'], ['chill', 'Chill'],
+    ['history', 'Historique'],
+  ];
+
+  async function loadYoutubeItems() {
+    const yt = state.youtube;
+    const request = ++yt.request;
+    const { category, searchTerm } = yt;
+    const endpoint = searchTerm ? `/api/youtube/search?q=${encodeURIComponent(searchTerm)}&limit=16`
+      : category === 'history' ? '/api/youtube/history'
+        : `/api/youtube/feed?category=${encodeURIComponent(category)}&limit=16`;
+
+    yt.loading = true;
+    yt.error = '';
+    yt.items = [];
     renderYoutube();
     try {
-      const res = await apiGet(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=12`);
-      state.youtube.items = res.items || [];
+      const res = await apiGet(endpoint);
+      if (request === yt.request) yt.items = res.items || [];
     } catch (err) {
-      showToast('YouTube', err.message, 'red', 4);
+      if (request === yt.request) yt.error = err.message;
     } finally {
-      state.youtube.loading = false;
-      renderYoutube();
+      if (request === yt.request) {
+        yt.loading = false;
+        if (state.tab === 'youtube') renderYoutube();
+      }
+    }
+  }
+
+  function submitYoutube(query) {
+    const text = query.trim();
+    if (/^https?:\/\//i.test(text)) {
+      state.youtube.query = text;
+      if ($('yt-search-input')) $('yt-search-input').value = text;
+      resolveYoutubeVideo(text);
+      return;
+    }
+
+    state.youtube.query = text;
+    state.youtube.searchTerm = text;
+    loadYoutubeItems();
+  }
+
+  async function resolveYoutubeVideo(url) {
+    const request = ++state.player.request;
+    showToast('Chargement vidéo', 'Préparation du flux YouTube…', 'blue', 3);
+    try {
+      const video = await apiPost('/api/youtube/resolve', { url });
+      if (request !== state.player.request) return;
+      playWebVideo(video);
+      if (state.tab === 'youtube' && state.youtube.category === 'history' && !state.youtube.searchTerm) {
+        loadYoutubeItems();
+      }
+    } catch (err) {
+      if (request === state.player.request) showToast('Erreur lecture', err.message, 'red', 5);
     }
   }
 
   function renderYoutube() {
-    const presets = ['Lofi hip hop chill', 'Documentaire nature 4K', 'Concert Jazz Live', 'Tech Homelab FR'];
-    $('view-youtube').innerHTML = `
+    const yt = state.youtube;
+    const view = $('view-youtube');
+    const focus = view.contains(state.focusedEl) ? state.focusedEl : null;
+    const focusedInput = document.activeElement?.id === 'yt-search-input' && state.tab === 'youtube';
+    const caret = focusedInput ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+    view.innerHTML = `
       <div class="toolbar">
-        <input id="yt-search-input" class="search-input" style="min-width:460px;" data-focus type="text" placeholder="Rechercher sur YouTube ou coller une URL…" value="${esc(state.youtube.query)}" />
-        <button id="yt-go-btn" class="glass-btn primary" data-focus>${state.youtube.loading ? `${ico('loader', 'ico-sm ico-spin')} Recherche…` : 'Rechercher / Lire'}</button>
-        ${presets.map((p) => `<button class="glass-btn sm" data-focus data-yt-preset="${esc(p)}">${esc(p)}</button>`).join('')}
+        <input id="yt-search-input" class="search-input" data-focus type="text" placeholder="Rechercher sur YouTube ou coller une URL…" value="${esc(yt.query)}" />
+        <button id="yt-go-btn" class="glass-btn primary" data-focus>${ico('search', 'ico-sm')} Rechercher / Lire</button>
+        <button id="yt-kbd-btn" class="glass-btn" data-focus>${ico('keyboard', 'ico-sm')} Clavier TV</button>
       </div>
-
-      <div class="grid-4">
-        ${state.youtube.items.map((it) => `
-          <button class="landscape-card" data-focus data-yt-play="${esc(it.webpage_url)}" style="width:100%;">
+      <div class="yt-cat-bar" aria-label="Catégories YouTube">
+        ${YOUTUBE_CATEGORIES.map(([id, label]) => {
+          const active = yt.category === id && !yt.searchTerm;
+          return `<button class="glass-btn sm ${active ? 'active' : ''}" data-focus data-yt-category="${esc(id)}" aria-pressed="${active}">
+            ${id === 'history' ? ico('history', 'ico-sm') : ''} ${esc(label)}
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="yt-grid" aria-busy="${yt.loading}">
+        ${yt.items.map((it) => {
+          const url = it.webpage_url || it.url || (/^[\w-]{11}$/.test(it.id || '') ? `https://www.youtube.com/watch?v=${it.id}` : '');
+          if (!url) return '';
+          return `
+          <button class="landscape-card" data-focus data-yt-play="${esc(url)}">
             <div class="landscape-thumb">
-              <img src="${esc(it.thumbnail)}" loading="lazy" alt="" />
-              ${it.duration ? `<span class="poster-badge">${fmtDur(it.duration)}</span>` : ''}
+              ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" loading="lazy" alt="" />` : ico('youtube', 'ico-xl')}
+              ${it.duration ? `<span class="poster-badge">${esc(fmtDur(it.duration))}</span>` : ''}
             </div>
-            <div class="poster-title">${esc(it.title)}</div>
+            <div class="poster-title">${esc(it.title || 'Vidéo YouTube')}</div>
             <div class="poster-meta">${esc(it.channel)}</div>
-          </button>
-        `).join('') || '<div class="glass-card" style="grid-column:1/-1;"><div class="glass-card-title">YouTube sans publicité</div><div class="glass-card-sub">Recherchez une vidéo ou envoyez directement un lien depuis la télécommande mobile sur https://tv.timoz.fr/remote.</div></div>'}
+          </button>`;
+        }).join('') || `<div class="glass-card" style="grid-column:1/-1;" role="status">${yt.loading
+          ? `${ico('loader', 'ico-sm ico-spin')} Chargement des vidéos…`
+          : yt.error ? `Vidéos indisponibles · ${esc(yt.error)} <button id="yt-reload" class="glass-btn sm" data-focus>Réessayer</button>`
+            : yt.category === 'history' && !yt.searchTerm ? 'Aucune vidéo dans l’historique.' : 'Aucune vidéo disponible.'}</div>`}
       </div>
     `;
 
     const inp = $('yt-search-input');
-    const go = () => {
-      const v = inp.value.trim();
-      if (!v) return;
-      if (v.startsWith('http://') || v.startsWith('https://')) {
-        apiPost('/api/youtube/play', { url: v }).catch((e) => showToast('YouTube', e.message, 'red', 4));
-      } else {
-        runYoutubeSearch(v);
-      }
-    };
+    const go = () => submitYoutube(inp.value);
     $('yt-go-btn').onclick = go;
+    $('yt-kbd-btn').onclick = () => openTvKeyboard('youtube');
+    if ($('yt-reload')) $('yt-reload').onclick = loadYoutubeItems;
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
-    $('view-youtube').querySelectorAll('[data-yt-preset]').forEach((b) => {
-      b.onclick = () => runYoutubeSearch(b.dataset.ytPreset);
-    });
-    $('view-youtube').querySelectorAll('[data-yt-play]').forEach((b) => {
-      b.onclick = async () => {
-        showToast('Chargement vidéo', 'Préparation du flux 1080p…', 'blue', 4);
-        try {
-          const video = await apiPost('/api/youtube/resolve', { url: b.dataset.ytPlay });
-          playWebVideo(video);
-        } catch (err) {
-          showToast('Erreur lecture', err.message, 'red', 5);
-        }
+    inp.addEventListener('input', () => { yt.query = inp.value; });
+    view.querySelectorAll('[data-yt-category]').forEach((b) => {
+      b.onclick = () => {
+        setFocus(b);
+        yt.category = b.dataset.ytCategory;
+        yt.searchTerm = '';
+        yt.query = '';
+        loadYoutubeItems();
       };
     });
+    view.querySelectorAll('[data-yt-play]').forEach((b) => {
+      b.onclick = () => {
+        setFocus(b);
+        resolveYoutubeVideo(b.dataset.ytPlay);
+      };
+    });
+
+    if (getFocusScope() === document && state.tab === 'youtube') {
+      if (focus?.id && $(focus.id)) setFocus($(focus.id));
+      else if (focus?.dataset.ytCategory) setFocus(view.querySelector('[aria-pressed="true"]'));
+      else ensureFocus();
+      if (caret) {
+        inp.focus({ preventScroll: true });
+        inp.setSelectionRange(...caret);
+      }
+    }
+  }
+
+  function openTvKeyboard(target) {
+    const overlay = $('tv-keyboard-overlay');
+    if (!overlay) return;
+    if (!['cinema', 'youtube'].includes(target)) target = state.tab === 'youtube' ? 'youtube' : 'cinema';
+    if (state.keyboard?.target === target) return;
+    closeAllModals();
+    if (state.tab !== target) switchTab(target);
+
+    document.activeElement?.blur();
+    state.keyboard = { target, value: state[target].query };
+    const title = target === 'youtube' ? 'Rechercher sur YouTube' : 'Rechercher dans Cinéma';
+    const keys = '1234567890AZERTYUIOPQSDFGHJKLMWXCVBNÉÈÀÇ';
+    overlay.innerHTML = `
+      <div class="kbd-panel" role="dialog" aria-modal="true" aria-labelledby="kbd-title">
+        <div class="kbd-header"><h2 id="kbd-title" class="kbd-title">${esc(title)}</h2></div>
+        <div id="kbd-preview" class="kbd-display" aria-live="polite" style="white-space:pre;"></div>
+        <div class="kbd-grid">
+          ${Array.from(keys, (key) => `<button class="kbd-key" data-focus data-kbd-key="${esc(key.toLowerCase())}">${esc(key)}</button>`).join('')}
+        </div>
+        <div class="kbd-row">
+          <button id="kbd-space" class="kbd-key action" data-focus>Espace</button>
+          <button id="kbd-delete" class="kbd-key action" data-focus>Effacer</button>
+          <button id="kbd-clear" class="kbd-key action" data-focus>${ico('trash', 'ico-sm')} Vider</button>
+          <button id="kbd-submit" class="kbd-key primary" data-focus>${ico('search', 'ico-sm')} Rechercher</button>
+          <button id="kbd-close" class="kbd-key action" data-focus>${ico('x', 'ico-sm')} Fermer</button>
+        </div>
+      </div>
+    `;
+    overlay.querySelectorAll('[data-kbd-key]').forEach((b) => {
+      b.onclick = () => updateKeyboardValue(state.keyboard.value + b.dataset.kbdKey);
+    });
+    $('kbd-space').onclick = () => updateKeyboardValue(state.keyboard.value + ' ');
+    $('kbd-delete').onclick = () => updateKeyboardValue(Array.from(state.keyboard.value).slice(0, -1).join(''));
+    $('kbd-clear').onclick = () => updateKeyboardValue('');
+    $('kbd-submit').onclick = () => {
+      const query = state.keyboard.value;
+      closeTvKeyboard();
+      if (target === 'youtube') submitYoutube(query);
+      else submitCinemaSearch(query);
+    };
+    $('kbd-close').onclick = closeTvKeyboard;
+    overlay.addEventListener('click', onKeyboardClick);
+    overlay.classList.remove('hidden');
+    updateKeyboardValue(state.keyboard.value);
+    setFocus(overlay.querySelector('[data-kbd-key="a"]'));
+  }
+
+  function onKeyboardClick(event) {
+    if (event.target === event.currentTarget) closeTvKeyboard();
+    else {
+      const key = event.target.closest('[data-focus]');
+      if (state.keyboard && key) setFocus(key);
+    }
+  }
+
+  function updateKeyboardValue(value) {
+    state.keyboard.value = value;
+    const preview = $('kbd-preview');
+    preview.textContent = value || 'Saisir une recherche';
+    preview.scrollLeft = preview.scrollWidth;
+  }
+
+  function closeTvKeyboard() {
+    const { target } = state.keyboard;
+    state.keyboard = null;
+    $('tv-keyboard-overlay').classList.add('hidden');
+    $('tv-keyboard-overlay').removeEventListener('click', onKeyboardClick);
+    const trigger = $(target === 'youtube' ? 'yt-kbd-btn' : 'cinema-kbd-btn');
+    if (trigger && getFocusScope() === document && state.tab === target) setFocus(trigger);
+    else ensureFocus();
   }
 
   // ---------------------------------------------------------------------------
@@ -2189,7 +2716,7 @@
       </div>
 
       <div class="cc-section">
-        <div class="cc-section-title">Audio · ${esc(state.tv.active_audio_label || 'HDMI')} (${state.tv.muted ? 'Muet' : `${state.tv.volume ?? 60}%`})</div>
+        <div class="cc-section-title">Audio · ${esc(state.tv.active_audio_label || 'HDMI')} (${state.tv.muted ? 'Muet' : `${esc(state.tv.volume ?? 60)}%`})</div>
         <div class="cc-chip-grid">
           <button class="glass-btn sm" data-focus id="cc-vol-down">${ico('volume-1', 'ico-sm')} -5%</button>
           <button class="glass-btn sm" data-focus id="cc-mute">${state.tv.muted ? `${ico('volume-2', 'ico-sm')} Rétablir` : `${ico('volume-x', 'ico-sm')} Muet`}</button>
@@ -2227,7 +2754,7 @@
       </div>
 
       <div class="cc-section">
-        <div class="cc-section-title">Minuterie de veille ${state.tv.sleep_timer_minutes ? `(${state.tv.sleep_timer_minutes}m)` : ''}</div>
+        <div class="cc-section-title">Minuterie de veille ${state.tv.sleep_timer_minutes ? `(${esc(state.tv.sleep_timer_minutes)}m)` : ''}</div>
         <div class="cc-chip-grid">
           ${[0, 15, 30, 45, 60].map((m) => `
             <button class="glass-btn sm ${state.tv.sleep_timer_minutes === m && !state.tv.sleep_at_end_of_episode ? 'primary' : ''}" data-focus data-sleep="${m}">${m === 0 ? 'Off' : `${m} min`}</button>
@@ -2290,7 +2817,7 @@
     const toast = document.createElement('div');
     toast.className = 'tv-toast';
     toast.innerHTML = `
-      <span class="tv-toast-badge" style="background:${colorMap[color] || colorMap.teal}; box-shadow:0 0 12px ${colorMap[color] || colorMap.teal};"></span>
+      <span class="tv-toast-badge" style="background:${esc(accentColor(colorMap[color], colorMap.teal))}; box-shadow:0 0 12px ${esc(accentColor(colorMap[color], colorMap.teal))};"></span>
       <div>
         <div style="font-size:15px; font-weight:700;">${esc(title)}</div>
         ${message ? `<div style="font-size:13px; color:var(--text-dim); margin-top:2px;">${esc(message)}</div>` : ''}
@@ -2398,7 +2925,7 @@
     const drawSlide = () => {
       const s = state.screensaver.slides[state.screensaver.slideIdx];
       if (!s) return;
-      bg.style.backgroundImage = `url('${s.url}')`;
+      bg.style.backgroundImage = cssUrl(s.url);
       $('ss-caption').textContent = s.caption || '';
     };
     drawSlide();
@@ -2423,6 +2950,7 @@
     if (
       !state.screensaver.active &&
       !state.player.open &&
+      !state.keyboard &&
       $('slideshow-overlay').classList.contains('hidden') &&
       state.tv.power !== 'standby' &&
       Date.now() - state.lastActivityAt > 300000
@@ -2438,5 +2966,9 @@
   setInterval(updateClock, 10000);
   initPlayerEvents();
   connectWS();
-  loadHome().then(() => ensureFocus());
+  renderHome();
+  ensureFocus();
+  loadHome();
+  loadLiveChannels();
+  loadLiveHealth();
 })();

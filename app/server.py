@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 import httpx
+from anyio import CancelScope
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,10 +20,10 @@ from .ai_recommender import AIRecommender
 from .config import SCREENSAVER_MODES, WEB_DIR, contains_blocked_entity, load_secrets
 from .ha_bridge import BridgeHub
 from .immich_client import ImmichClient
-from .iptv_client import IPTVClient
+from .iptv_client import PLAYLIST_TYPE, IPTVClient, ProxyBody, open_proxy_stream
 from .jellyfin_client import JellyfinClient
 from .kyber_client import KyberClient
-from .music_client import MusicClient
+from .music_client import CURATED_RADIOS, MusicClient
 from .seerr_client import SeerrClient
 from .system_control import (
     adjust_volume,
@@ -34,7 +35,19 @@ from .system_control import (
     set_mute,
     set_volume,
 )
-from .youtube_client import get_sponsorblock_segments, resolve_video_url, search_youtube
+from .youtube_client import (
+    DEFAULT_SIGNING_SECRET,
+    YOUTUBE_CATEGORIES,
+    get_sponsorblock_segments,
+    get_youtube_feed,
+    get_youtube_history,
+    make_youtube_proxy_url,
+    resolve_video_url,
+    search_youtube,
+    stream_ffmpeg_mux,
+    validate_youtube_media_request,
+    verify_youtube_sig,
+)
 
 
 class HAServiceReq(BaseModel):
@@ -130,7 +143,14 @@ async def lifespan(app: FastAPI):
     jellyfin = JellyfinClient(jf_cfg)
     immich = ImmichClient(secrets_cfg.get("immich", {}))
     music = MusicClient(secrets_cfg.get("music_assistant", {}))
-    iptv = IPTVClient(secrets_cfg.get("bridge_token", ""))
+    signing_secret = secrets_cfg.get("bridge_token") or DEFAULT_SIGNING_SECRET
+    iptv = IPTVClient(signing_secret)
+    youtube_http = httpx.AsyncClient(
+        timeout=httpx.Timeout(12.0, connect=5.0),
+        follow_redirects=True,
+        trust_env=False,
+        event_hooks={"request": [validate_youtube_media_request]},
+    )
     seerr_cfg = secrets_cfg.get("seerr", {})
     seerr = SeerrClient(seerr_cfg.get("url", "https://seerr.timoz.fr"), seerr_cfg.get("api_key", ""))
     kyber_cfg = secrets_cfg.get("kyber", {})
@@ -148,6 +168,8 @@ async def lifespan(app: FastAPI):
     app.state.immich = immich
     app.state.music = music
     app.state.iptv = iptv
+    app.state.youtube_http = youtube_http
+    app.state.youtube_signing_secret = signing_secret
     app.state.seerr = seerr
     app.state.kyber = kyber
     app.state.recommender = recommender
@@ -230,6 +252,7 @@ async def lifespan(app: FastAPI):
             immich.close(),
             music.close(),
             iptv.close(),
+            youtube_http.aclose(),
             seerr.close(),
             kyber.close(),
             recommender.close(),
@@ -435,18 +458,19 @@ async def dispatch_command(app_inst: FastAPI, command: str, data: dict[str, Any]
                 "artwork_url": payload.get("artwork_url") or "",
             })
             return {"ok": True, "mode": "audio"}
-        resolved = await resolve_video_url(url)
+        resolved = await resolve_video_url(url, app_inst.state.youtube_signing_secret)
         await hub.broadcast_to_tv({"type": "play_web_video", "video": resolved})
         return {"ok": True, "video": resolved}
 
-    if command == "play_jellyfin":
-        item_id = str(payload.get("item_id") or "").strip()
+    if command in ("play_jellyfin", "play_iptv", "open_detail"):
+        id_key = "channel_id" if command == "play_iptv" else "item_id"
+        item_id = str(payload.get(id_key) or "").strip()
         if not item_id:
-            return {"ok": False, "error": "item_id manquant"}
+            return {"ok": False, "error": f"{id_key} manquant"}
         if hub.tv_state.get("power") == "standby":
             await set_hdmi_power(True)
             await hub.update_tv_state({"power": "on"})
-        await hub.broadcast_to_tv({"type": "play_jellyfin", "item_id": item_id})
+        await hub.broadcast_to_tv({"type": command, id_key: item_id})
         return {"ok": True}
 
     if command == "launch_app":
@@ -465,7 +489,8 @@ async def dispatch_command(app_inst: FastAPI, command: str, data: dict[str, Any]
         return await run_ai_voice_query(app_inst, text)
 
     if hub.tv_state.get("power") == "standby" and command in (
-        "home", "back", "select", "up", "down", "left", "right", "play", "play_pause", "control_center", "screensaver"
+        "home", "back", "select", "up", "down", "left", "right", "play", "play_pause", "control_center", "screensaver",
+        "channel_up", "channel_down", "open_keyboard",
     ):
         await set_hdmi_power(True)
         await hub.update_tv_state({"power": "on"})
@@ -699,29 +724,55 @@ async def api_iptv_channels():
     return {"channels": iptv.list_channels()}
 
 
+@app.get("/api/iptv/health")
+async def api_iptv_health(force: bool = False):
+    iptv: IPTVClient = app.state.iptv
+    return await iptv.check_health(force)
+
+
 @app.get("/api/iptv/channel/{channel_id}.m3u8")
 async def api_iptv_channel(channel_id: str):
     iptv: IPTVClient = app.state.iptv
-    ch = iptv.get_channel(channel_id)
-    if not ch:
+    if not iptv.get_channel(channel_id):
         raise HTTPException(status_code=404, detail="Chaîne inconnue")
     try:
-        body, ct = await iptv.fetch_and_rewrite(ch["url"])
+        body, ct = await iptv.get_channel_playlist(channel_id)
         return Response(content=body, media_type=ct, headers={"Cache-Control": "no-store"})
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Flux indisponible : {exc}") from exc
+    except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Flux IPTV indisponible") from exc
+
+
+class ClosingStreamingResponse(StreamingResponse):
+    """Close the upstream body even when a client disconnects between chunks."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
+async def _media_proxy_response(content_type: str, headers: dict[str, str], body: ProxyBody) -> Response:
+    if content_type == PLAYLIST_TYPE and body.status_code == 200:
+        try:
+            playlist = await anext(body, b"")
+            return Response(content=playlist, media_type=content_type, headers=headers)
+        finally:
+            await body.aclose()
+    return ClosingStreamingResponse(body, status_code=body.status_code, media_type=content_type, headers=headers)
 
 
 @app.get("/api/iptv/proxy")
-async def api_iptv_proxy(url: str, sig: str):
+async def api_iptv_proxy(request: Request, url: str, sig: str = ""):
     iptv: IPTVClient = app.state.iptv
     if not iptv.verify_signed(url, sig):
         raise HTTPException(status_code=403, detail="Signature invalide")
     try:
-        body, ct = await iptv.fetch_and_rewrite(url)
-        return Response(content=body, media_type=ct, headers={"Cache-Control": "no-store"})
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        stream = await iptv.stream_proxy_response(url, request.headers.get("range"))
+        return await _media_proxy_response(*stream)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Flux IPTV indisponible") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -852,6 +903,64 @@ async def api_youtube_search(q: str = "", limit: int = 12):
     return {"items": await search_youtube(q, limit)}
 
 
+@app.get("/api/youtube/feed")
+async def api_youtube_feed(category: str = "tendances", limit: int = Query(default=16, ge=1, le=18)):
+    category = category.strip().lower()
+    if category not in YOUTUBE_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Catégorie YouTube inconnue")
+    return {
+        "category": category,
+        "categories": [{"id": key, "label": label} for key, (label, _) in YOUTUBE_CATEGORIES.items()],
+        "items": await get_youtube_feed(category, limit),
+    }
+
+
+@app.get("/api/youtube/history")
+async def api_youtube_history():
+    return {"items": get_youtube_history()}
+
+
+@app.get("/api/youtube/proxy")
+async def api_youtube_proxy(request: Request, url: str, sig: str = ""):
+    secret = app.state.youtube_signing_secret
+    if not verify_youtube_sig(secret, sig, url):
+        raise HTTPException(status_code=403, detail="Signature ou origine invalide")
+    try:
+        stream = await open_proxy_stream(
+            app.state.youtube_http, url,
+            lambda target: make_youtube_proxy_url(secret, target),
+            request.headers.get("range"),
+        )
+        return await _media_proxy_response(*stream)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Flux YouTube indisponible") from exc
+
+
+@app.get("/api/youtube/mux")
+async def api_youtube_mux(v: str, a: str, sig: str = ""):
+    if not verify_youtube_sig(app.state.youtube_signing_secret, sig, v, a):
+        raise HTTPException(status_code=403, detail="Signature ou origine invalide")
+    return ClosingStreamingResponse(
+        stream_ffmpeg_mux(v, a), media_type="video/mp4", headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/remote/catalog")
+async def api_remote_catalog():
+    jellyfin: JellyfinClient = app.state.jellyfin
+    resume, trending = await asyncio.gather(
+        jellyfin.get_library(filter_mode="resume", limit=16),
+        get_youtube_feed(),
+        return_exceptions=True,
+    )
+    return {
+        "resume": resume.get("items", []) if isinstance(resume, dict) else [],
+        "channels": app.state.iptv.list_channels(),
+        "radios": CURATED_RADIOS,
+        "youtube_trending": trending if isinstance(trending, list) else [],
+    }
+
+
 @app.get("/api/youtube/sponsorblock/{video_id}")
 async def api_youtube_sponsorblock(video_id: str):
     return {"segments": await get_sponsorblock_segments(video_id)}
@@ -860,7 +969,7 @@ async def api_youtube_sponsorblock(video_id: str):
 @app.post("/api/youtube/resolve")
 async def api_youtube_resolve(req: YouTubeResolveReq):
     try:
-        return await resolve_video_url(req.url)
+        return await resolve_video_url(req.url, app.state.youtube_signing_secret)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -4,142 +4,560 @@
   <meta charset="UTF-8" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#080d16" />
+  <meta name="theme-color" content="#050507" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Timoz TV" />
   <link rel="manifest" href="/remote/manifest.json" />
   <link rel="icon" href="/remote/icon.svg" type="image/svg+xml" />
   <title>Télécommande · Timoz TV</title>
   <link rel="stylesheet" href="/remote/remote.css" />
 </head>
 <body>
-  <div class="remote-shell">
-    <!-- Header -->
-    <header class="r-header">
-      <div class="r-brand">
-        <span class="r-dot" id="r-conn-dot"></span>
-        <div>
-          <div class="r-title">Timoz TV</div>
-          <div class="r-sub" id="r-status-sub">Connexion…</div>
+  <div class="remote-app">
+    <div id="r-toast" class="r-toast" role="status" aria-live="polite"></div>
+
+    <main class="r-views">
+      <!-- ONGLET 1 : TÉLÉCOMMANDE (ZERO SCROLL 100dvh) -->
+      <section class="r-view r-view-remote active" data-view="remote" aria-label="Télécommande">
+        <!-- Header Compact 52px -->
+        <header class="r-topbar">
+          <div class="r-np-mini" id="r-np-mini">
+            <div class="r-np-art" id="r-np-art">
+              <i data-ico="tv"></i>
+            </div>
+            <div class="r-np-meta">
+              <div class="r-np-title-row">
+                <span class="r-dot" id="r-conn-dot" aria-label="Statut connexion"></span>
+                <span class="r-np-title" id="r-np-title">Timoz TV</span>
+              </div>
+              <div class="r-np-sub" id="r-np-sub">Connexion…</div>
+            </div>
+          </div>
+          <div class="r-top-actions">
+            <button id="r-cc-btn" class="r-circle-btn" type="button" title="Centre de contrôle" aria-label="Centre de contrôle">
+              <i data-ico="sliders"></i>
+            </button>
+            <button id="r-power-btn" class="r-circle-btn danger" type="button" title="Veille / Allumer" aria-label="Veille / Allumer">
+              <i data-ico="power"></i>
+            </button>
+          </div>
+        </header>
+
+        <!-- Barre contextuelle de lecture / Zapping / Raccourcis -->
+        <section class="r-context-bar" aria-label="Contrôle contextuel">
+          <!-- Mode Scrubber (vidéo/audio avec durée > 0) -->
+          <div id="r-ctx-seek" class="r-ctx-seek hidden">
+            <span id="r-pos-txt" class="r-time">0:00</span>
+            <input id="r-seek-slider" class="r-range r-range-slim" type="range" min="0" max="100" value="0" aria-label="Position de lecture" />
+            <span id="r-dur-txt" class="r-time">0:00</span>
+          </div>
+
+          <!-- Mode Zapping TV Direct -->
+          <div id="r-ctx-live" class="r-ctx-live hidden">
+            <button id="r-ch-down" class="r-zap-btn" type="button" aria-label="Chaîne précédente">
+              <i data-ico="chevrons-down"></i>
+              <span>Ch-</span>
+            </button>
+            <div class="r-live-pill">
+              <span class="r-live-dot"></span>
+              <span id="r-live-ch-name" class="r-live-name">TV Direct</span>
+            </div>
+            <button id="r-ch-up" class="r-zap-btn" type="button" aria-label="Chaîne suivante">
+              <span>Ch+</span>
+              <i data-ico="chevrons-up"></i>
+            </button>
+          </div>
+
+          <!-- Mode Raccourcis rapides (par défaut) -->
+          <div id="r-ctx-quick" class="r-ctx-quick">
+            <button class="r-qpill" type="button" data-cmd="home">
+              <i data-ico="home"></i>
+              <span>Accueil</span>
+            </button>
+            <button class="r-qpill" type="button" data-app="livetv">
+              <i data-ico="tv"></i>
+              <span>TV Direct</span>
+            </button>
+            <button class="r-qpill" type="button" data-app="youtube">
+              <i data-ico="youtube"></i>
+              <span>YouTube</span>
+            </button>
+            <button id="r-quick-pip-btn" class="r-qpill" type="button">
+              <i data-ico="pip"></i>
+              <span>PiP</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Grand Pavé Tactile Siri Remote + Mode D-Pad -->
+        <section class="r-pad-stage" id="r-pad-stage" aria-label="Pavé de navigation">
+          <div class="r-pad-toolbar">
+            <div class="r-mode-pill" role="group" aria-label="Mode de navigation">
+              <button id="r-mode-touch" class="r-mode-opt active" type="button">Tactile</button>
+              <button id="r-mode-dpad" class="r-mode-opt" type="button">D-Pad</button>
+            </div>
+            <div class="r-vol-chip" id="r-pad-vol-chip">
+              <i data-ico="volume-2"></i>
+              <span id="r-pad-vol-txt">60%</span>
+            </div>
+          </div>
+
+          <!-- Surface Pavé Tactile Siri -->
+          <div id="r-touchpad" class="r-touchpad">
+            <div id="r-touch-surface" class="r-touch-surface">
+              <span class="r-dir-cue up" data-dir="up"><i data-ico="chevron-up"></i></span>
+              <span class="r-dir-cue down" data-dir="down"><i data-ico="chevron-down"></i></span>
+              <span class="r-dir-cue left" data-dir="left"><i data-ico="chevron-left"></i></span>
+              <span class="r-dir-cue right" data-dir="right"><i data-ico="chevron-right"></i></span>
+              <div class="r-touch-center">
+                <div class="r-touch-ring" id="r-touch-ring"></div>
+                <div class="r-touch-hint" id="r-touch-hint">Glisser · Tap OK · 2× Lecture</div>
+              </div>
+              <span class="r-touch-ripple" id="r-touch-ripple"></span>
+            </div>
+
+            <!-- Tranche tactile verticale dédiée au volume -->
+            <div id="r-vol-rail" class="r-vol-rail" aria-label="Glisser verticalement pour régler le volume">
+              <span class="r-vol-rail-cap">+</span>
+              <div class="r-vol-rail-track">
+                <div id="r-vol-rail-fill" class="r-vol-rail-fill" style="height: 60%;"></div>
+              </div>
+              <span class="r-vol-rail-cap">−</span>
+            </div>
+
+            <!-- HUD volume discret pendant le glisser -->
+            <div id="r-vol-hud" class="r-vol-hud hidden">
+              <i data-ico="volume-2"></i>
+              <span id="r-vol-hud-val">60%</span>
+            </div>
+          </div>
+
+          <!-- Mode D-Pad discret -->
+          <div id="r-dpad" class="r-dpad hidden">
+            <div class="r-dpad-grid">
+              <div></div>
+              <button class="r-dpad-btn" type="button" data-cmd="up" aria-label="Haut"><i data-ico="chevron-up"></i></button>
+              <div></div>
+              <button class="r-dpad-btn" type="button" data-cmd="left" aria-label="Gauche"><i data-ico="chevron-left"></i></button>
+              <button class="r-dpad-btn ok" type="button" data-cmd="select" aria-label="OK">OK</button>
+              <button class="r-dpad-btn" type="button" data-cmd="right" aria-label="Droite"><i data-ico="chevron-right"></i></button>
+              <div></div>
+              <button class="r-dpad-btn" type="button" data-cmd="down" aria-label="Bas"><i data-ico="chevron-down"></i></button>
+              <div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Boutons physiques Siri Remote (2 rangées compactes) -->
+        <section class="r-physical-keys" aria-label="Boutons physiques">
+          <div class="r-keys-row r-keys-row1">
+            <button class="r-key" type="button" data-cmd="back">
+              <i data-ico="arrow-left"></i>
+              <span>Retour</span>
+            </button>
+            <button id="r-home-btn" class="r-key" type="button" title="Appui court : Accueil · Appui long : Centre de contrôle">
+              <i data-ico="home"></i>
+              <span>Accueil</span>
+            </button>
+            <button id="r-play-btn" class="r-key primary" type="button" data-cmd="play_pause">
+              <i data-ico="play-pause"></i>
+              <span>Lecture</span>
+            </button>
+            <button id="r-pip-btn" class="r-key" type="button">
+              <i data-ico="pip"></i>
+              <span>PiP</span>
+            </button>
+          </div>
+          <div class="r-keys-row r-keys-row2">
+            <button class="r-key compact" type="button" data-cmd="seek_relative" data-delta="-10" aria-label="Reculer 10 secondes">
+              <i data-ico="rewind"></i>
+              <span>-10s</span>
+            </button>
+            <button id="r-vol-down" class="r-key compact" type="button" aria-label="Baisser le volume">
+              <i data-ico="volume-1"></i>
+              <span>Vol −</span>
+            </button>
+            <button id="r-mute-btn" class="r-key compact" type="button" aria-label="Couper le son">
+              <i data-ico="volume-x"></i>
+              <span>Muet</span>
+            </button>
+            <button id="r-vol-up" class="r-key compact" type="button" aria-label="Monter le volume">
+              <i data-ico="volume-2"></i>
+              <span>Vol +</span>
+            </button>
+            <button class="r-key compact" type="button" data-cmd="seek_relative" data-delta="10" aria-label="Avancer 10 secondes">
+              <i data-ico="forward"></i>
+              <span>+10s</span>
+            </button>
+          </div>
+        </section>
+      </section>
+
+      <!-- ONGLET 2 : MÉDIAS (PARCOURIR & LANCER EN 1 TAP) -->
+      <section class="r-view r-view-media" data-view="media" aria-label="Médias">
+        <header class="r-view-head">
+          <div class="r-head-row">
+            <h1 class="r-view-title">Médias</h1>
+            <button id="r-media-refresh" class="r-circle-btn sm" type="button" title="Actualiser" aria-label="Actualiser le catalogue">
+              <i data-ico="refresh"></i>
+            </button>
+          </div>
+          <div class="r-subtabs" role="tablist">
+            <button class="r-subtab active" type="button" data-media-tab="livetv">
+              <i data-ico="tv"></i>
+              <span>TV Direct</span>
+            </button>
+            <button class="r-subtab" type="button" data-media-tab="youtube">
+              <i data-ico="youtube"></i>
+              <span>YouTube</span>
+            </button>
+            <button class="r-subtab" type="button" data-media-tab="cinema">
+              <i data-ico="film"></i>
+              <span>Cinéma</span>
+            </button>
+            <button class="r-subtab" type="button" data-media-tab="radios">
+              <i data-ico="music"></i>
+              <span>Radios</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="r-media-body">
+          <!-- Sous-onglet TV Direct -->
+          <div id="r-mtab-livetv" class="r-mtab">
+            <div class="r-search-bar">
+              <i data-ico="search"></i>
+              <input id="r-tv-filter" type="search" placeholder="Filtrer une chaîne (TF1, Arte, Info…)" autocomplete="off" />
+              <button id="r-tv-filter-clear" class="r-inline-clear hidden" type="button" aria-label="Effacer"><i data-ico="x"></i></button>
+            </div>
+            <div id="r-tv-cats" class="r-hchips"></div>
+            <div id="r-tv-grid" class="r-ch-grid"></div>
+          </div>
+
+          <!-- Sous-onglet YouTube -->
+          <div id="r-mtab-youtube" class="r-mtab hidden">
+            <form id="r-yt-search-form" class="r-input-group">
+              <div class="r-search-bar">
+                <i data-ico="search"></i>
+                <input id="r-yt-query" type="search" placeholder="Rechercher sur YouTube…" autocomplete="off" />
+              </div>
+              <button id="r-yt-search-btn" class="r-action-btn primary" type="submit">Chercher</button>
+            </form>
+
+            <form id="r-yt-url-form" class="r-input-group">
+              <div class="r-search-bar">
+                <i data-ico="globe"></i>
+                <input id="r-yt-url" type="url" placeholder="Coller une URL YouTube / vidéo directe…" autocomplete="off" />
+              </div>
+              <button id="r-yt-url-btn" class="r-action-btn" type="submit">
+                <i data-ico="play"></i>
+                <span>Lancer</span>
+              </button>
+            </form>
+
+            <div class="r-hchips" id="r-yt-cats">
+              <button class="r-chip active" type="button" data-yt-cat="tendances">Tendances</button>
+              <button class="r-chip" type="button" data-yt-cat="documentaires">Docu</button>
+              <button class="r-chip" type="button" data-yt-cat="tech">Tech</button>
+              <button class="r-chip" type="button" data-yt-cat="musique">Musique</button>
+              <button class="r-chip" type="button" data-yt-cat="chill">Chill</button>
+            </div>
+
+            <div id="r-yt-grid" class="r-yt-grid"></div>
+          </div>
+
+          <!-- Sous-onglet Cinéma (Jellyfin) -->
+          <div id="r-mtab-cinema" class="r-mtab hidden">
+            <div class="r-search-bar">
+              <i data-ico="search"></i>
+              <input id="r-jf-query" type="search" placeholder="Rechercher un film ou une série Jellyfin…" autocomplete="off" />
+              <button id="r-jf-clear" class="r-inline-clear hidden" type="button" aria-label="Effacer"><i data-ico="x"></i></button>
+            </div>
+
+            <div id="r-jf-resume-wrap" class="r-subsec hidden">
+              <div class="r-sec-lbl"><i data-ico="history"></i> Reprendre</div>
+              <div id="r-jf-resume" class="r-resume-row"></div>
+            </div>
+
+            <div class="r-subsec">
+              <div id="r-jf-list-lbl" class="r-sec-lbl"><i data-ico="film"></i> Bibliothèque</div>
+              <div id="r-jf-grid" class="r-jf-list"></div>
+            </div>
+          </div>
+
+          <!-- Sous-onglet Radios -->
+          <div id="r-mtab-radios" class="r-mtab hidden">
+            <div class="r-sec-lbl"><i data-ico="music"></i> Radios Hi-Fi en direct</div>
+            <div id="r-radios-grid" class="r-radios-grid"></div>
+          </div>
         </div>
-      </div>
-      <div class="r-head-actions">
-        <a href="/tv" class="r-pill-btn" title="Ouvrir l'écran TV">TV UI</a>
-        <button id="r-power-btn" class="r-icon-btn danger" title="Veille / Allumer"><i data-ico="power"></i></button>
-      </div>
-    </header>
+      </section>
 
-    <!-- Now Playing Strip -->
-    <section id="r-now-playing" class="r-card">
-      <div class="r-np-top">
-        <div class="r-np-art" id="r-np-art"><i data-ico="tv" class="ico-lg"></i></div>
-        <div class="r-np-meta">
-          <div class="r-np-title" id="r-np-title">Prêt</div>
-          <div class="r-np-sub" id="r-np-sub">Accueil · HDMI</div>
+      <!-- ONGLET 3 : MAISON (SCROLLABLE DANS SA VUE) -->
+      <section class="r-view r-view-home" data-view="home" aria-label="Maison">
+        <div class="r-scroll-view">
+          <header class="r-head-row r-scroll-head">
+            <h1 class="r-view-title">Maison</h1>
+            <span id="r-ha-badge" class="r-status-pill">
+              <i data-ico="wifi"></i>
+              <span id="r-ha-badge-txt">Home Assistant</span>
+            </span>
+          </header>
+
+          <!-- Éclairages -->
+          <section class="r-card">
+            <div class="r-card-head">
+              <div class="r-sec-lbl"><i data-ico="lightbulb"></i> Éclairages</div>
+              <button id="r-lights-off-btn" class="r-ghost-btn" type="button">Tout éteindre</button>
+            </div>
+
+            <div class="r-light-item">
+              <div class="r-light-top">
+                <button id="r-salon-toggle" class="r-light-name" type="button">
+                  <span class="r-light-ico"><i data-ico="lightbulb"></i></span>
+                  <span>Lampe Salon</span>
+                </button>
+                <span id="r-salon-val" class="r-val">Éteint</span>
+              </div>
+              <input id="r-salon-slider" class="r-range" type="range" min="0" max="100" value="0" aria-label="Luminosité Lampe Salon" />
+            </div>
+
+            <div class="r-divider"></div>
+
+            <div class="r-light-item">
+              <div class="r-light-top">
+                <button id="r-chambre-toggle" class="r-light-name" type="button">
+                  <span class="r-light-ico"><i data-ico="bed"></i></span>
+                  <span>Chambre</span>
+                </button>
+                <span id="r-chambre-val" class="r-val">Éteinte</span>
+              </div>
+              <input id="r-chambre-slider" class="r-range" type="range" min="0" max="100" value="0" aria-label="Luminosité Chambre" />
+            </div>
+          </section>
+
+          <!-- Scènes Hue -->
+          <section class="r-card">
+            <div class="r-sec-lbl"><i data-ico="sparkles"></i> Scènes Hue</div>
+            <div class="r-scenes-grid">
+              <button class="r-scene-tile" type="button" data-ha-domain="script" data-ha-service="routine_cinema">
+                <i data-ico="film"></i>
+                <span>Cinéma</span>
+              </button>
+              <button class="r-scene-tile" type="button" data-ha-domain="script" data-ha-service="routine_detente">
+                <i data-ico="sofa"></i>
+                <span>Détente</span>
+              </button>
+              <button class="r-scene-tile" type="button" data-ha-domain="scene" data-ha-service="turn_on" data-ha-entity="scene.apero_chaleureux">
+                <i data-ico="wine"></i>
+                <span>Apéro</span>
+              </button>
+              <button class="r-scene-tile" type="button" data-ha-domain="scene" data-ha-service="turn_on" data-ha-entity="scene.aurore_boreale">
+                <i data-ico="sparkles"></i>
+                <span>Aurore</span>
+              </button>
+              <button class="r-scene-tile" type="button" data-ha-domain="scene" data-ha-service="turn_on" data-ha-entity="scene.neon">
+                <i data-ico="zap"></i>
+                <span>Néon</span>
+              </button>
+              <button class="r-scene-tile" type="button" data-ha-domain="script" data-ha-service="routine_bonne_nuit">
+                <i data-ico="moon"></i>
+                <span>Bonne Nuit</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Interrupteurs Ambilight / Vie Privée / PiP -->
+          <section class="r-card">
+            <div class="r-sec-lbl"><i data-ico="sliders"></i> Interrupteurs</div>
+            <div class="r-toggle-list">
+              <button id="r-ambilight-btn" class="r-toggle-row" type="button">
+                <div class="r-toggle-meta">
+                  <i data-ico="palette"></i>
+                  <div>
+                    <div class="r-toggle-title">Ambilight Hue</div>
+                    <div class="r-toggle-sub">Synchronisation lumineuse TV</div>
+                  </div>
+                </div>
+                <span class="r-switch" aria-hidden="true"></span>
+              </button>
+
+              <button id="r-privacy-btn" class="r-toggle-row" type="button">
+                <div class="r-toggle-meta">
+                  <i data-ico="eye-off"></i>
+                  <div>
+                    <div class="r-toggle-title">Vie Privée Salon</div>
+                    <div class="r-toggle-sub">Masquer la caméra Frigate</div>
+                  </div>
+                </div>
+                <span class="r-switch" aria-hidden="true"></span>
+              </button>
+
+              <button id="r-home-pip-btn" class="r-toggle-row" type="button">
+                <div class="r-toggle-meta">
+                  <i data-ico="camera"></i>
+                  <div>
+                    <div class="r-toggle-title">PiP Caméra</div>
+                    <div class="r-toggle-sub">Afficher en incrustation TV</div>
+                  </div>
+                </div>
+                <span class="r-switch" aria-hidden="true"></span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Raccourcis TV -->
+          <section class="r-card">
+            <div class="r-sec-lbl"><i data-ico="layout"></i> Raccourcis TV</div>
+            <div class="r-shortcuts-grid">
+              <button class="r-shortcut-btn" type="button" data-app="gaming">
+                <i data-ico="gamepad"></i>
+                <span>Kyber Gaming</span>
+              </button>
+              <button id="r-kyber-exit-btn" class="r-shortcut-btn" type="button">
+                <i data-ico="stop"></i>
+                <span>Stop Jeu</span>
+              </button>
+              <button id="r-kiosk-btn" class="r-shortcut-btn" type="button">
+                <i data-ico="image"></i>
+                <span>Immich Kiosk</span>
+              </button>
+              <button class="r-shortcut-btn" type="button" data-app="airplay">
+                <i data-ico="airplay"></i>
+                <span>AirPlay</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Sortie Audio -->
+          <section class="r-card">
+            <div class="r-card-head">
+              <div class="r-sec-lbl"><i data-ico="volume-2"></i> Sortie audio</div>
+              <span id="r-audio-vol-label" class="r-val">60%</span>
+            </div>
+            <div id="r-sink-chips" class="r-sinks-list"></div>
+          </section>
         </div>
-        <button id="r-pip-btn" class="r-pill-btn" title="Caméra Salon PiP"><i data-ico="pip"></i> PiP</button>
-      </div>
-      <div id="r-seek-row" class="r-seek-row hidden">
-        <input id="r-seek-slider" type="range" min="0" max="100" value="0" />
-        <div class="r-seek-times">
-          <span id="r-pos-txt">0:00</span>
-          <span id="r-dur-txt">0:00</span>
+      </section>
+
+      <!-- ONGLET 4 : CLAVIER & IA -->
+      <section class="r-view r-view-input" data-view="input" aria-label="Clavier et IA">
+        <div class="r-scroll-view">
+          <header class="r-head-row r-scroll-head">
+            <h1 class="r-view-title">Clavier &amp; IA</h1>
+          </header>
+
+          <!-- Clavier Live TV -->
+          <section class="r-card">
+            <div class="r-sec-lbl"><i data-ico="keyboard"></i> Clavier live vers la TV</div>
+            <div class="r-search-bar r-kbd-bar">
+              <i data-ico="keyboard"></i>
+              <input id="r-text-input" type="text" placeholder="Saisir en direct sur la TV…" autocomplete="off" autocorrect="off" />
+            </div>
+            <div class="r-kbd-actions">
+              <button id="r-kbd-ok" class="r-action-btn primary" type="button">
+                <i data-ico="corner-down-left"></i>
+                <span>OK</span>
+              </button>
+              <button id="r-kbd-clear" class="r-action-btn" type="button">
+                <i data-ico="trash"></i>
+                <span>Effacer</span>
+              </button>
+              <button class="r-action-btn" type="button" data-cmd="back">
+                <i data-ico="arrow-left"></i>
+                <span>Retour</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Envoyer une URL vidéo -->
+          <section class="r-card">
+            <div class="r-sec-lbl"><i data-ico="globe"></i> Envoyer une URL vidéo</div>
+            <form id="r-url-form" class="r-input-group">
+              <div class="r-search-bar">
+                <i data-ico="globe"></i>
+                <input id="r-url-input" type="url" placeholder="https://youtube.com/watch?v=…" autocomplete="off" />
+              </div>
+              <button id="r-url-btn" class="r-action-btn primary" type="submit">
+                <i data-ico="send"></i>
+                <span>Lire</span>
+              </button>
+            </form>
+          </section>
+
+          <!-- Assistant IA Maison (Ollama Qwen3.5) -->
+          <section class="r-card r-ai-card">
+            <div class="r-card-head">
+              <div class="r-sec-lbl"><i data-ico="bot"></i> Assistant IA Maison</div>
+              <span class="r-meta-tag">Ollama Qwen3.5</span>
+            </div>
+
+            <form id="r-ai-form" class="r-ai-composer">
+              <div class="r-search-bar">
+                <i data-ico="sparkles"></i>
+                <input id="r-ai-input" type="text" placeholder="Demander à la maison…" autocomplete="off" />
+              </div>
+              <div class="r-ai-btns">
+                <button id="r-mic-btn" class="r-action-btn r-mic-btn" type="button">
+                  <i data-ico="mic"></i>
+                  <span id="r-mic-label">Dicter</span>
+                </button>
+                <button id="r-ask-btn" class="r-action-btn primary" type="submit">
+                  <i data-ico="send"></i>
+                  <span>Demander</span>
+                </button>
+              </div>
+            </form>
+
+            <div class="r-ai-prompts">
+              <button class="r-chip" type="button" data-ai-prompt="Fais-moi un résumé rapide de la maison, météo et énergie.">
+                <i data-ico="bar-chart"></i>
+                <span>Résumé maison</span>
+              </button>
+              <button class="r-chip" type="button" data-ai-prompt="Quel est l'état du homelab et des services ?">
+                <i data-ico="server"></i>
+                <span>État Homelab</span>
+              </button>
+              <button class="r-chip" type="button" data-ai-prompt="Mets une ambiance lumineuse chaleureuse pour la soirée.">
+                <i data-ico="lightbulb"></i>
+                <span>Ambiance soirée</span>
+              </button>
+              <button class="r-chip" type="button" data-ai-prompt="Quel est mon prochain événement et mon prochain réveil ?">
+                <i data-ico="calendar"></i>
+                <span>Agenda &amp; réveil</span>
+              </button>
+              <button class="r-chip" type="button" data-ai-prompt="Prépare la maison pour la nuit et éteins les lumières.">
+                <i data-ico="moon"></i>
+                <span>Bonne nuit</span>
+              </button>
+            </div>
+
+            <div id="r-ai-reply" class="r-ai-reply hidden" aria-live="polite"></div>
+          </section>
         </div>
-      </div>
-    </section>
+      </section>
+    </main>
 
-    <!-- Apple TV Style Touchpad + Mode Switch -->
-    <section class="r-pad-wrap">
-      <div class="r-pad-modes">
-        <button id="r-mode-touch" class="r-seg active">Pavé tactile</button>
-        <button id="r-mode-dpad" class="r-seg">Boutons D-Pad</button>
-        <button id="r-cc-btn" class="r-seg">Centre de contrôle</button>
-      </div>
-
-      <div id="r-touchpad" class="r-touchpad">
-        <div class="r-touch-hint">Glisser pour naviguer · Toucher pour OK</div>
-      </div>
-
-      <div id="r-dpad" class="r-dpad hidden">
-        <div></div>
-        <button class="r-dpad-btn" data-cmd="up"><i data-ico="chevron-up"></i></button>
-        <div></div>
-        <button class="r-dpad-btn" data-cmd="left"><i data-ico="chevron-left"></i></button>
-        <button class="r-dpad-btn ok" data-cmd="select">OK</button>
-        <button class="r-dpad-btn" data-cmd="right"><i data-ico="chevron-right"></i></button>
-        <div></div>
-        <button class="r-dpad-btn" data-cmd="down"><i data-ico="chevron-down"></i></button>
-        <div></div>
-      </div>
-    </section>
-
-    <!-- Transport & Primary Apple TV Keys -->
-    <section class="r-controls-grid">
-      <button class="r-btn" data-cmd="back"><i data-ico="arrow-left"></i> Retour</button>
-      <button class="r-btn" id="r-home-btn"><i data-ico="home"></i> Accueil</button>
-      <button class="r-btn" id="r-mic-btn"><i data-ico="mic"></i> IA Maison</button>
-
-      <button class="r-btn" data-cmd="seek_relative" data-delta="-10"><i data-ico="rewind"></i> -10s</button>
-      <button class="r-btn primary" data-cmd="play_pause"><i data-ico="play-pause"></i> Lecture</button>
-      <button class="r-btn" data-cmd="seek_relative" data-delta="10">+10s <i data-ico="forward"></i></button>
-
-      <button class="r-btn" id="r-vol-down"><i data-ico="volume-1"></i> -5%</button>
-      <button class="r-btn" id="r-mute-btn"><i data-ico="volume-x"></i> Muet</button>
-      <button class="r-btn" id="r-vol-up"><i data-ico="volume-2"></i> +5%</button>
-    </section>
-
-    <!-- Volume & Audio Sink + Salon Light -->
-    <section class="r-card r-sliders">
-      <div class="r-slider-row">
-        <span><i data-ico="volume-2"></i> Volume TV</span>
-        <input id="r-vol-slider" type="range" min="0" max="100" value="60" />
-        <span id="r-vol-val" class="r-val">60%</span>
-      </div>
-      <div class="r-slider-row">
-        <span><i data-ico="lightbulb"></i> Lampe Salon</span>
-        <input id="r-light-slider" type="range" min="0" max="100" value="0" />
-        <span id="r-light-val" class="r-val">Off</span>
-      </div>
-      <div id="r-sink-chips" class="r-chips"></div>
-    </section>
-
-    <!-- Live Keyboard + Send YouTube URL + Ask AI -->
-    <section class="r-card r-input-card">
-      <div class="r-input-row">
-        <input id="r-text-input" type="text" placeholder="Clavier live TV ou question IA…" autocomplete="off" />
-        <button id="r-ask-btn" class="r-pill-btn teal"><i data-ico="sparkles"></i> IA</button>
-      </div>
-      <div class="r-input-row">
-        <input id="r-url-input" type="url" placeholder="Coller un lien YouTube / vidéo web…" autocomplete="off" />
-        <button id="r-url-btn" class="r-pill-btn">Envoyer <i data-ico="send"></i></button>
-      </div>
-      <div id="r-ai-reply" class="r-ai-reply hidden"></div>
-    </section>
-
-    <!-- Quick App & HA Scene Launchers -->
-    <section class="r-card">
-      <div class="r-section-lbl">Applications &amp; Ambiances</div>
-      <div class="r-apps-grid">
-        <button class="r-app-btn" data-app="home"><i data-ico="home"></i> À la une</button>
-        <button class="r-app-btn" data-app="livetv"><i data-ico="tv"></i> TV Direct</button>
-        <button class="r-app-btn" data-app="cinema"><i data-ico="film"></i> Cinéma</button>
-        <button class="r-app-btn" data-app="music"><i data-ico="music"></i> Musique</button>
-        <button class="r-app-btn" data-app="photos"><i data-ico="image"></i> Photos</button>
-        <button class="r-app-btn" data-app="gaming"><i data-ico="gamepad"></i> Jeux RTX</button>
-        <button class="r-app-btn" data-app="maison"><i data-ico="home"></i> Maison</button>
-        <button class="r-app-btn" data-app="camera"><i data-ico="camera"></i> Caméra</button>
-        <button class="r-app-btn" data-app="youtube"><i data-ico="youtube"></i> YouTube</button>
-        <button class="r-app-btn" data-app="airplay"><i data-ico="airplay"></i> AirPlay</button>
-        <button class="r-app-btn" id="r-kiosk-btn"><i data-ico="sparkles"></i> Kiosk</button>
-        <button class="r-app-btn" id="r-kyber-exit-btn"><i data-ico="stop"></i> Stop Jeu</button>
-      </div>
-      <div class="r-chips" style="margin-top:10px;">
-        <button class="r-pill-btn" data-ha-script="routine_cinema"><i data-ico="film"></i> Mode Cinéma</button>
-        <button class="r-pill-btn" data-ha-script="routine_detente"><i data-ico="sofa"></i> Détente</button>
-        <button class="r-pill-btn" data-ha-script="routine_bonne_nuit"><i data-ico="moon"></i> Bonne Nuit</button>
-        <button class="r-pill-btn" id="r-ambilight-btn"><i data-ico="palette"></i> Ambilight</button>
-      </div>
-    </section>
+    <!-- Bottom Tab Bar iOS fixe -->
+    <nav class="r-tabbar" role="tablist" aria-label="Navigation principale">
+      <button class="r-tab active" type="button" role="tab" aria-selected="true" data-tab="remote">
+        <i data-ico="tv"></i>
+        <span>Télécommande</span>
+      </button>
+      <button class="r-tab" type="button" role="tab" aria-selected="false" data-tab="media">
+        <i data-ico="film"></i>
+        <span>Médias</span>
+      </button>
+      <button class="r-tab" type="button" role="tab" aria-selected="false" data-tab="home">
+        <i data-ico="home"></i>
+        <span>Maison</span>
+      </button>
+      <button class="r-tab" type="button" role="tab" aria-selected="false" data-tab="input">
+        <i data-ico="keyboard"></i>
+        <span>Clavier &amp; IA</span>
+      </button>
+    </nav>
   </div>
 
   <script src="/tv/icons.js"></script>

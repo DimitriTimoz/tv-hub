@@ -3,17 +3,116 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import os
 import re
+import time
+from collections.abc import AsyncIterator
+from contextlib import suppress
+from secrets import token_hex
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
+from anyio import CancelScope
 
-SAFE_DIRECT_EXT = re.compile(r"\.(mp4|m4v|webm|m3u8)(\?.*)?$", re.IGNORECASE)
+from .config import load_state, save_state
+from .iptv_client import CHUNK_SIZE, is_playlist_url
+
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+DIRECT_PATH = re.compile(r"\.(mp4|m4v|webm|m3u8)$", re.IGNORECASE)
+DEFAULT_SIGNING_SECRET = token_hex(32)
+YOUTUBE_CATEGORIES = {
+    "tendances": ("Tendances", "tendances YouTube France cette semaine"),
+    "documentaires": ("Documentaires", "documentaire complet en français"),
+    "tech": ("Tech", "actualité tech et sciences en français"),
+    "musique": ("Musique", "nouveautés musique française"),
+    "cinema": ("Cinéma", "nouveautés cinéma bande annonce VF"),
+    "gaming": ("Gaming", "gaming jeux vidéo en français"),
+    "chill": ("Chill", "lofi chill détente France"),
+}
+_FEED_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_FEED_LOCKS = {category: asyncio.Lock() for category in YOUTUBE_CATEGORIES}
+_YOUTUBE_FORMAT = (
+    "best[protocol^=m3u8][vcodec^=avc1][height<=1080]/"
+    "bestvideo[protocol^=http][ext=mp4][vcodec^=avc1][height<=1080]+"
+    "bestaudio[protocol^=http][ext=m4a]/"
+    "best[ext=mp4][vcodec^=avc1][height<=1080]/best[ext=mp4][height<=1080]/best"
+)
 
 
 def _is_valid_url(url: str) -> bool:
-    return url.startswith("https://") or url.startswith("http://")
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ("https", "http") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
+def extract_youtube_id(target: str) -> str:
+    if VIDEO_ID.fullmatch(target):
+        return target
+    if not _is_valid_url(target):
+        return ""
+    parts = urlsplit(target)
+    host = parts.hostname or ""
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+                "youtube-nocookie.com", "www.youtube-nocookie.com"):
+        if parts.path == "/watch":
+            candidate = parse_qs(parts.query).get("v", [""])[0]
+        else:
+            match = re.fullmatch(r"/(?:shorts|live|embed)/([^/]+)/?", parts.path)
+            candidate = match[1] if match else ""
+    elif host in ("youtu.be", "www.youtu.be"):
+        candidate = parts.path.strip("/")
+    else:
+        return ""
+    return candidate if VIDEO_ID.fullmatch(candidate) else ""
+
+
+def _is_youtube_media_url(url: str) -> bool:
+    if not _is_valid_url(url):
+        return False
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        return (
+            (host == "googlevideo.com" or host.endswith(".googlevideo.com"))
+            and parts.username is None and parts.password is None
+            and parts.port in (None, 443 if parts.scheme == "https" else 80)
+            and not any(ord(char) <= 32 or ord(char) == 127 for char in url)
+        )
+    except ValueError:
+        return False
+
+
+def sign_youtube_url(signing_secret: str, *urls: str) -> str:
+    message = json.dumps(urls, separators=(",", ":"), ensure_ascii=False)
+    return hmac.new(signing_secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def verify_youtube_sig(signing_secret: str, sig: str, *urls: str) -> bool:
+    return (
+        bool(signing_secret and urls)
+        and bool(re.fullmatch(r"[a-f0-9]{64}", sig))
+        and all(_is_youtube_media_url(url) for url in urls)
+        and hmac.compare_digest(sign_youtube_url(signing_secret, *urls), sig)
+    )
+
+
+def make_youtube_proxy_url(signing_secret: str, url: str) -> str:
+    if not _is_youtube_media_url(url):
+        raise ValueError("Origine vidéo YouTube invalide")
+    query = urlencode({"url": url, "sig": sign_youtube_url(signing_secret, url)})
+    return f"/api/youtube/proxy?{query}"
+
+
+async def validate_youtube_media_request(request: httpx.Request) -> None:
+    # HTTPX calls this hook for the initial request and every redirect.
+    if not _is_youtube_media_url(str(request.url)):
+        raise ValueError("Origine vidéo YouTube invalide")
 
 
 async def get_sponsorblock_segments(video_id: str) -> list[dict[str, Any]]:
@@ -49,116 +148,223 @@ async def get_sponsorblock_segments(video_id: str) -> list[dict[str, Any]]:
         return []
 
 
+async def _run_yt_dlp(*args: str, timeout: float) -> dict[str, Any]:
+    binary = "/usr/local/bin/yt-dlp" if os.access("/usr/local/bin/yt-dlp", os.X_OK) else "yt-dlp"
+    options = [
+        "--ignore-config", "--dump-single-json", "--no-warnings", "--skip-download",
+    ]
+    runtime = ["--js-runtimes", "node"]
+    while True:
+        proc = await asyncio.create_subprocess_exec(
+            binary, *options, *runtime, *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
+        except TimeoutError as exc:
+            raise RuntimeError("Délai dépassé lors de la résolution vidéo") from exc
+        finally:
+            if proc.returncode is None:
+                with CancelScope(shield=True):
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.communicate()
+        if proc.returncode == 0 and stdout:
+            return json.loads(stdout)
+        error = stderr.decode("utf-8", errors="replace")
+        if runtime and "no such option: --js-runtimes" in error.lower():
+            runtime = []
+            continue
+        raise RuntimeError(error.strip().splitlines()[-1] if error.strip() else "Impossible de résoudre la vidéo")
+
+
+def _video_metadata(info: dict[str, Any], video_id: str, webpage_url: str) -> dict[str, Any]:
+    thumbnails = info.get("thumbnails") or []
+    thumbnail = info.get("thumbnail") or (thumbnails[-1].get("url") if thumbnails else "")
+    if not thumbnail and VIDEO_ID.fullmatch(video_id):
+        thumbnail = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return {
+        "id": video_id,
+        "title": info.get("title") or "Vidéo",
+        "channel": info.get("channel") or info.get("uploader") or "",
+        "duration": int(info.get("duration") or 0),
+        "thumbnail": thumbnail or "",
+        "webpage_url": webpage_url,
+    }
+
+
+def _watch_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
 async def search_youtube(query: str, limit: int = 12) -> list[dict[str, Any]]:
-    """Search YouTube without API keys using yt-dlp flat playlist extraction."""
-    clean_q = query.strip()
-    if not clean_q:
+    clean = query.strip()
+    if not clean:
         return []
     safe_limit = max(1, min(limit, 18))
-    proc = await asyncio.create_subprocess_exec(
-        "yt-dlp",
-        "--dump-single-json",
-        "--flat-playlist",
-        "--no-warnings",
-        "--skip-download",
-        f"ytsearch{safe_limit}:{clean_q}",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=16.0)
-    except asyncio.TimeoutError:
-        proc.kill()
+        data = await _run_yt_dlp("--flat-playlist", f"ytsearch{safe_limit}:{clean}", timeout=16)
+    except (OSError, RuntimeError, TimeoutError, ValueError):
         return []
-    if proc.returncode != 0 or not stdout:
-        return []
-    try:
-        data = json.loads(stdout.decode("utf-8", errors="replace"))
-    except Exception:
-        return []
-
     results = []
-    for e in data.get("entries") or []:
-        vid = e.get("id") or ""
-        url = e.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")
-        thumbs = e.get("thumbnails") or []
-        thumb = thumbs[-1].get("url") if thumbs else (f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else "")
-        results.append({
-            "id": vid,
-            "title": e.get("title") or "Vidéo",
-            "channel": e.get("channel") or e.get("uploader") or "",
-            "duration": int(e.get("duration") or 0),
-            "thumbnail": thumb,
-            "webpage_url": url,
-        })
+    for entry in data.get("entries") or []:
+        if not entry:
+            continue
+        video_id = entry.get("id") or ""
+        url = entry.get("url") or ""
+        if VIDEO_ID.fullmatch(video_id) and not _is_valid_url(url):
+            url = _watch_url(video_id)
+        results.append(_video_metadata(entry, video_id, url))
     return results
 
 
-async def resolve_video_url(target: str) -> dict[str, Any]:
-    """Resolve a YouTube/video URL into a playable 1080p stream + SponsorBlock segments."""
+async def get_youtube_feed(category: str = "tendances", limit: int = 16) -> list[dict[str, Any]]:
+    category = category.strip().lower()
+    if category not in YOUTUBE_CATEGORIES:
+        raise ValueError("Catégorie YouTube inconnue")
+    async with _FEED_LOCKS[category]:
+        cached = _FEED_CACHE.get(category)
+        if cached and time.monotonic() < cached[0]:
+            return cached[1][:limit]
+        items = await search_youtube(YOUTUBE_CATEGORIES[category][1], 18)
+        if items:
+            _FEED_CACHE[category] = (time.monotonic() + 900, items)
+        elif cached:
+            items = cached[1]
+        return items[:limit]
+
+
+def get_youtube_history() -> list[dict[str, Any]]:
+    history = load_state().get("youtube_history")
+    if not isinstance(history, list):
+        return []
+    return [item for item in history if isinstance(item, dict) and item.get("id")][:20]
+
+
+def _remember_youtube_video(metadata: dict[str, Any]) -> None:
+    history = [item for item in get_youtube_history() if item["id"] != metadata["id"]]
+    save_state({"youtube_history": [metadata, *history[:19]]})
+
+
+async def resolve_video_url(target: str, signing_secret: str = DEFAULT_SIGNING_SECRET) -> dict[str, Any]:
     clean = target.strip()
-    if not clean:
-        raise ValueError("URL vide")
-    if re.fullmatch(r"[A-Za-z0-9_-]{11}", clean):
-        clean = f"https://www.youtube.com/watch?v={clean}"
-    if not _is_valid_url(clean):
-        raise ValueError("Protocole HTTP/HTTPS requis")
+    video_id = extract_youtube_id(clean)
+    if video_id:
+        clean = _watch_url(video_id)
+    elif not _is_valid_url(clean):
+        raise ValueError("Protocole HTTP/HTTPS requis" if clean else "URL vide")
 
-    if SAFE_DIRECT_EXT.search(clean) and "youtube.com" not in clean and "youtu.be" not in clean:
-        return {
-            "id": "",
-            "title": clean.rsplit("/", 1)[-1].split("?")[0] or "Flux direct",
+    info: dict[str, Any] = {}
+    if not video_id and DIRECT_PATH.search(urlsplit(clean).path):
+        info = {
+            "url": clean,
+            "title": urlsplit(clean).path.rsplit("/", 1)[-1],
             "channel": "Flux direct",
-            "duration": 0,
-            "stream_url": clean,
-            "thumbnail": "",
-            "webpage_url": clean,
-            "is_hls": clean.lower().split("?")[0].endswith(".m3u8"),
-            "sponsorblock": [],
         }
+    else:
+        selector = _YOUTUBE_FORMAT if video_id else "best[ext=mp4][height<=1080]/best[height<=1080]/best"
+        try:
+            info = await _run_yt_dlp("--no-playlist", "-f", selector, "--", clean, timeout=18)
+        except (OSError, RuntimeError, TimeoutError, ValueError):
+            if not video_id:
+                raise
 
-    proc = await asyncio.create_subprocess_exec(
-        "yt-dlp",
-        "--dump-single-json",
-        "--no-playlist",
-        "--no-warnings",
-        "-f",
-        "best[ext=mp4][vcodec^=avc1][height<=1080]/best[ext=mp4][height<=1080]/best[height<=1080]/best",
-        clean,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=18.0)
-    except asyncio.TimeoutError as exc:
-        proc.kill()
-        raise RuntimeError("Délai dépassé lors de la résolution vidéo") from exc
-
-    if proc.returncode != 0 or not stdout:
-        err_txt = (stderr or b"").decode("utf-8", errors="replace").strip().splitlines()[-1:]
-        raise RuntimeError(err_txt[0] if err_txt else "Impossible de résoudre la vidéo")
-
-    info = json.loads(stdout.decode("utf-8", errors="replace"))
+    metadata = _video_metadata(info, video_id or info.get("id") or "", clean if video_id else info.get("webpage_url") or clean)
     stream_url = info.get("url") or ""
-    if not stream_url:
+    selected = info
+    if not stream_url and not info.get("requested_formats"):
         for fmt in reversed(info.get("formats") or []):
-            if fmt.get("url") and fmt.get("vcodec") != "none" and fmt.get("acodec") != "none":
+            if fmt.get("url") and fmt.get("vcodec") not in (None, "none") and fmt.get("acodec") not in (None, "none"):
+                selected = fmt
                 stream_url = fmt["url"]
                 break
-    if not stream_url:
+
+    proxy_url = mux_video_url = mux_audio_url = ""
+    if video_id:
+        hls_fmt = next(
+            (
+                fmt for fmt in (info.get("formats") or [])
+                if (fmt.get("protocol") or "").startswith("m3u8")
+                and _is_youtube_media_url(fmt.get("manifest_url") or "")
+            ),
+            None,
+        )
+        if hls_fmt is not None:
+            selected = hls_fmt
+            stream_url = hls_fmt["manifest_url"]
+        if _is_youtube_media_url(stream_url):
+            proxy_url = make_youtube_proxy_url(signing_secret, stream_url)
+        else:
+            stream_url = ""
+            formats = info.get("requested_formats") or []
+            for fmt in formats:
+                format_url = fmt.get("url") or ""
+                if not _is_youtube_media_url(format_url) or not (fmt.get("protocol") or "").startswith("http"):
+                    continue
+                if fmt.get("vcodec") not in (None, "none") and fmt.get("acodec") == "none":
+                    mux_video_url = format_url
+                if fmt.get("vcodec") == "none" and fmt.get("acodec") not in (None, "none"):
+                    mux_audio_url = format_url
+            if mux_video_url and mux_audio_url:
+                query = urlencode({
+                    "v": mux_video_url, "a": mux_audio_url,
+                    "sig": sign_youtube_url(signing_secret, mux_video_url, mux_audio_url),
+                })
+                proxy_url = stream_url = f"/api/youtube/mux?{query}"
+            else:
+                mux_video_url = mux_audio_url = ""
+        _remember_youtube_video(metadata)
+    elif not stream_url:
         raise RuntimeError("Aucun flux vidéo compatible trouvé")
 
-    vid = info.get("id") or ""
-    sb = await get_sponsorblock_segments(vid) if vid and "youtube" in (info.get("extractor_key") or "").lower() else []
-
+    embed_url = ""
+    if video_id:
+        embed_url = (
+            f"https://www.youtube-nocookie.com/embed/{video_id}"
+            "?autoplay=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1"
+        )
     return {
-        "id": vid,
-        "title": info.get("title") or "Vidéo Web",
-        "channel": info.get("channel") or info.get("uploader") or "",
-        "duration": int(info.get("duration") or 0),
+        **metadata,
         "stream_url": stream_url,
-        "thumbnail": info.get("thumbnail") or "",
-        "webpage_url": info.get("webpage_url") or clean,
-        "is_hls": ".m3u8" in stream_url.lower(),
-        "sponsorblock": sb,
+        "proxy_url": proxy_url,
+        "mux_video_url": mux_video_url,
+        "mux_audio_url": mux_audio_url,
+        "embed_url": embed_url,
+        "is_hls": bool(stream_url and not mux_video_url and (
+            is_playlist_url(stream_url) or (selected.get("protocol") or "").startswith("m3u8")
+        )),
+        "needs_embed": bool(video_id and not stream_url),
+        "sponsorblock": await get_sponsorblock_segments(video_id) if video_id else [],
     }
+
+
+async def stream_ffmpeg_mux(video_url: str, audio_url: str) -> AsyncIterator[bytes]:
+    # Reconnect and restrict protocols for each HTTP input.
+    def http_input(url: str) -> list[str]:
+        tls = ["-tls_verify", "1"] if urlsplit(url).scheme == "https" else []
+        return [
+            "-protocol_whitelist", "http,https,tcp,tls", "-rw_timeout", "12000000",
+            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
+            *tls, "-f", "mov", "-i", url,
+        ]
+
+    with CancelScope(shield=True):
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "error",
+            *http_input(video_url), *http_input(audio_url),
+            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-f", "mp4",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+    try:
+        while chunk := await proc.stdout.read(CHUNK_SIZE):
+            yield chunk
+        if await proc.wait():
+            raise RuntimeError("Échec du remuxage vidéo")
+    finally:
+        if proc.returncode is None:
+            with CancelScope(shield=True):
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                # Drain the pipe so the subprocess transport can finish after a disconnect.
+                await proc.communicate()

@@ -1,12 +1,13 @@
 {
   "name": "Timoz TV Remote",
   "short_name": "Timoz TV",
-  "description": "Télécommande intelligente pour Timoz TV & Maison",
+  "description": "Télécommande iOS Apple TV pour Timoz TV & Maison",
   "start_url": "/remote/",
   "scope": "/remote/",
   "display": "standalone",
-  "background_color": "#06090f",
-  "theme_color": "#0b111c",
+  "orientation": "portrait",
+  "background_color": "#050507",
+  "theme_color": "#050507",
   "icons": [
     {
       "src": "/remote/icon.svg",

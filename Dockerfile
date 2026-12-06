@@ -1,3 +1,4 @@
+FROM node:22-trixie-slim AS node_runtime
 FROM debian:trixie-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -6,6 +7,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
+    ffmpeg \
+    nodejs \
     openssh-client \
     pulseaudio-utils \
     python3 \
@@ -17,8 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-websockets \
     wlopm \
     wlr-randr \
-    yt-dlp \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
+    && chmod +x /usr/local/bin/yt-dlp
+
+# Trixie ships Node 20; current yt-dlp challenge solvers require Node 22+.
+COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /srv/app
 
