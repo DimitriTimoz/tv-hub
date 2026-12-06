@@ -92,7 +92,7 @@
       ambilightRaf: 0,
       ambilightSource: null,
       ambilightSmooth: {},
-      syncplayApplying: false,
+      seekReady: null,
     },
     screensaver: {
       active: false,
@@ -354,45 +354,45 @@
     }
     if (type === 'syncplay_load' && modules().jellyfin && msg.session) {
       noteActivity();
-      state.player.syncplayApplying = true;
       startPlayerWithSession(msg.session, Number(msg.position_sec || 0));
-      const v = $('tv-video');
-      if (v) {
-        if (msg.is_playing === false) {
-          v.addEventListener('canplay', () => { v.pause(); }, { once: true });
-        }
-        setTimeout(() => { state.player.syncplayApplying = false; }, 600);
-      } else {
-        state.player.syncplayApplying = false;
+      const video = $('tv-video');
+      const events = state.player.mediaEvents;
+      if (events) {
+        video.addEventListener('canplay', () => {
+          if (msg.is_playing === false) video.pause();
+          reportSyncPlayReady(video);
+        }, { once: true, signal: events.signal });
       }
-      apiPost('/api/jellyfin/syncplay/action', {
-        action: 'ready',
-        position_sec: Number(msg.position_sec || 0),
-      }).catch(() => {});
       return;
     }
     if (type === 'syncplay_command' && state.player.open && state.player.mediaEvents) {
       const v = $('tv-video');
       if (v) {
-        state.player.syncplayApplying = true;
-        const targetPos = Number(msg.position_sec || 0);
-        if (Number.isFinite(targetPos) && Math.abs((v.currentTime || 0) - targetPos) > 0.8) {
-          v.currentTime = Math.max(0, targetPos);
-        }
         const cmd = String(msg.command || '').toLowerCase();
-        if (cmd === 'play' || cmd === 'unpause') {
-          v.play().catch(() => {});
-        } else if (cmd === 'pause') {
-          v.pause();
-        } else if (cmd === 'stop') {
+        if (cmd === 'stop') {
           closePlayer(false);
+          return;
+        }
+        const playing = cmd === 'play' || cmd === 'unpause';
+        if (!playing && cmd !== 'seek' && cmd !== 'pause') return;
+        const when = Date.parse(msg.when);
+        const elapsed = playing && Number.isFinite(when) ? Math.max(0, (Date.now() - when) / 1000) : 0;
+        const target = Number(msg.position_sec) + elapsed;
+        if (cmd === 'seek' || cmd === 'pause') v.pause();
+        if (Number.isFinite(target) && Math.abs(v.currentTime - target) > (cmd === 'seek' ? 0.05 : 0.8)) {
+          v.currentTime = Math.max(0, target);
+        }
+        if (playing) v.play().catch(() => {});
+        // Jellyfin answers Ready with another play/pause. Acknowledge only preparation.
+        if (cmd === 'seek') {
+          if (state.player.seekReady) v.removeEventListener('seeked', state.player.seekReady);
+          state.player.seekReady = () => reportSyncPlayReady(v);
+          if (v.seeking) v.addEventListener('seeked', state.player.seekReady, {
+            once: true, signal: state.player.mediaEvents.signal,
+          });
+          else reportSyncPlayReady(v);
         }
         wakePlayerOsd();
-        setTimeout(() => { state.player.syncplayApplying = false; }, 350);
-        apiPost('/api/jellyfin/syncplay/action', {
-          action: 'ready',
-          position_sec: targetPos,
-        }).catch(() => {});
       }
       return;
     }
@@ -1617,8 +1617,13 @@
       if (subtitleIndex !== null) qs.set('subtitle_index', String(subtitleIndex));
       const session = await apiGet(`/api/jellyfin/play/${encodeURIComponent(itemId)}?${qs.toString()}`);
       if (request === state.player.request) {
+        const group = state.tv?.syncplay;
+        const sameGroupItem = group?.active && group.item_id === itemId;
+        if (sameGroupItem && !state.player.open && state.tv.media_content_id === itemId) {
+          resumeAt ??= state.tv.position;
+        }
         startPlayerWithSession(session, resumeAt);
-        if (state.tv?.syncplay?.active && !state.player.syncplayApplying) {
+        if (group?.active && !sameGroupItem) {
           relaySyncPlayAction('queue', Number(resumeAt || 0), itemId);
         }
       }
@@ -1980,8 +1985,15 @@
     restoreViewFocus();
   }
 
+  function reportSyncPlayReady(video) {
+    apiPost('/api/jellyfin/syncplay/action', {
+      action: 'ready',
+      position_sec: video.currentTime,
+    }).catch(() => {});
+  }
+
   function relaySyncPlayAction(action, positionSec, itemId = '') {
-    if (!state.tv?.syncplay?.active || state.player.syncplayApplying) return;
+    if (!state.tv?.syncplay?.active) return;
     const sess = state.player.session;
     const isJellyfin = Boolean(sess && !sess.is_live && !sess.is_youtube);
     if (action !== 'queue' && !isJellyfin) return;
