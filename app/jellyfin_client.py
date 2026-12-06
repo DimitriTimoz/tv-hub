@@ -469,31 +469,40 @@ class JellyfinClient:
                             "default": bool(st.get("IsDefault")),
                         })
 
+        default_audio_idx = next(
+            (t["index"] for t in audio_tracks if t.get("default")),
+            audio_tracks[0]["index"] if audio_tracks else None,
+        )
         if audio_index is None and audio_tracks:
-            audio_index = audio_tracks[0]["index"]
-            audio_codec = (audio_tracks[0].get("codec") or "").lower()
+            audio_index = default_audio_idx
+            audio_codec = next(
+                ((t.get("codec") or "").lower() for t in audio_tracks if t["index"] == audio_index),
+                "",
+            )
 
-        # Always offer reliable HLS 1080p NVENC transcode/remux through backend proxy
-        # Wait: if container is mp4 and h264+aac and single audio track requested, Direct Play works great too,
-        # but HLS master.m3u8 handles MKV, HEVC, AC3/EAC3/DTS, and audio track switching uniformly via NVENC!
+        # Prefer lossless Direct Play whenever container + codecs are browser-native and default audio is used;
+        # otherwise use high-bitrate HLS with stream copy (remux) enabled before falling back to transcoding.
+        is_default_audio = audio_index is None or audio_index == default_audio_idx
         direct_ok = (
-            container in ("mp4", "m4v", "webm")
-            and video_codec in ("h264", "avc1")
-            and audio_codec in ("aac", "mp3", "opus")
-            and (audio_index is None or len(audio_tracks) <= 1)
+            container in ("mp4", "m4v", "webm", "mkv", "matroska")
+            and video_codec in ("h264", "avc1", "hevc", "h265", "vp9", "av1")
+            and audio_codec in ("aac", "mp3", "opus", "flac", "vorbis")
+            and (len(audio_tracks) <= 1 or is_default_audio)
         )
 
         hls_params = {
             "MediaSourceId": source_id,
             "DeviceId": self.device_id,
             "PlaySessionId": play_session_id,
-            "VideoCodec": "h264",
-            "AudioCodec": "aac,mp3",
-            "MaxStreamingBitrate": "24000000",
-            "MaxWidth": "1920",
-            "MaxHeight": "1080",
+            "VideoCodec": "h264,hevc",
+            "AudioCodec": "aac,mp3,opus",
+            "AllowVideoStreamCopy": "true",
+            "AllowAudioStreamCopy": "true",
+            "MaxStreamingBitrate": "120000000",
+            "MaxWidth": "3840",
+            "MaxHeight": "2160",
             "TranscodingMaxAudioChannels": "2",
-            "SegmentContainer": "ts",
+            "SegmentContainer": "mp4",
             "MinSegments": "2",
             "BreakOnNonKeyFrames": "True",
         }

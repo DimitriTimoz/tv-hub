@@ -1759,6 +1759,9 @@
     if (session.mode === 'hls' && Hls?.isSupported()) {
       const hls = new Hls({
         startPosition: startPos > 0 ? startPos : -1,
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 80000000,
+        capLevelToPlayerSize: false,
         maxBufferLength: 35,
         liveSyncDurationCount: 3,
         liveMaxLatencyDurationCount: 10,
