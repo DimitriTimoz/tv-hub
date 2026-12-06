@@ -30,6 +30,7 @@ from .jellyfin_client import JellyfinClient
 from .kyber_client import KyberClient
 from .music_client import MusicClient
 from .seerr_client import SeerrClient
+from .syncplay import SyncPlayManager
 from .system_control import (
     adjust_volume,
     configure_system,
@@ -200,6 +201,7 @@ async def lifespan(app: FastAPI):
     camera_http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=4.0))
     hub = BridgeHub(config.get("bridge_token") or "", public_config)
     audio_stream = AudioStreamManager()
+    syncplay = SyncPlayManager(jellyfin, hub)
 
     app.state.config = config
     app.state.public_config = public_config
@@ -216,6 +218,7 @@ async def lifespan(app: FastAPI):
     app.state.kyber = kyber
     app.state.recommender = recommender
     app.state.audio_stream = audio_stream
+    app.state.syncplay = syncplay
     app.state.camera_http = camera_http
     app.state.hub = hub
     app.state.jf_user = jf_cfg.get("username", "")
@@ -300,6 +303,7 @@ async def lifespan(app: FastAPI):
             recommender.close(),
             camera_http.aclose(),
             audio_stream.close(),
+            syncplay.close(),
             return_exceptions=True,
         )
 
@@ -793,6 +797,58 @@ async def api_jellyfin_progress(req: ProgressReq):
 async def api_jellyfin_recommend(req: RecommendReq):
     rec: AIRecommender = app.state.recommender
     return await rec.recommend(req.mood)
+
+
+class SyncPlayNewReq(BaseModel):
+    group_name: str = "Salon Watch Party"
+
+
+class SyncPlayJoinReq(BaseModel):
+    group_id: str
+
+
+class SyncPlayActionReq(BaseModel):
+    action: str
+    position_sec: float = 0.0
+    item_id: str = ""
+
+
+@app.get("/api/jellyfin/syncplay/groups", dependencies=[_requires_module("jellyfin")])
+async def api_syncplay_groups():
+    sp: SyncPlayManager = app.state.syncplay
+    groups = await sp.list_groups()
+    return {"groups": groups, "state": sp.get_public_state()}
+
+
+@app.post("/api/jellyfin/syncplay/new", dependencies=[_requires_module("jellyfin")])
+async def api_syncplay_new(req: SyncPlayNewReq):
+    sp: SyncPlayManager = app.state.syncplay
+    hub: BridgeHub = app.state.hub
+    cur_item = str(hub.tv_state.get("item_id") or "")
+    cur_pos = float(hub.tv_state.get("position_sec") or 0.0)
+    state = await sp.create_group(req.group_name, current_item_id=cur_item, position_sec=cur_pos)
+    return {"ok": True, "state": state}
+
+
+@app.post("/api/jellyfin/syncplay/join", dependencies=[_requires_module("jellyfin")])
+async def api_syncplay_join(req: SyncPlayJoinReq):
+    sp: SyncPlayManager = app.state.syncplay
+    state = await sp.join_group(req.group_id)
+    return {"ok": True, "state": state}
+
+
+@app.post("/api/jellyfin/syncplay/leave", dependencies=[_requires_module("jellyfin")])
+async def api_syncplay_leave():
+    sp: SyncPlayManager = app.state.syncplay
+    state = await sp.leave_group()
+    return {"ok": True, "state": state}
+
+
+@app.post("/api/jellyfin/syncplay/action", dependencies=[_requires_module("jellyfin")])
+async def api_syncplay_action(req: SyncPlayActionReq):
+    sp: SyncPlayManager = app.state.syncplay
+    state = await sp.send_action(req.action, position_sec=req.position_sec, item_id=req.item_id)
+    return {"ok": True, "state": state}
 
 
 # ---------------------------------------------------------------------------

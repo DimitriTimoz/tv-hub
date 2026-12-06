@@ -86,6 +86,7 @@
       ambilightRaf: 0,
       ambilightSource: null,
       ambilightSmooth: {},
+      syncplayApplying: false,
     },
     screensaver: {
       active: false,
@@ -337,6 +338,50 @@
     if (type === 'play_jellyfin' && modules().jellyfin && msg.item_id) {
       noteActivity();
       playJellyfinItem(msg.item_id);
+      return;
+    }
+    if (type === 'syncplay_load' && modules().jellyfin && msg.session) {
+      noteActivity();
+      state.player.syncplayApplying = true;
+      startPlayerWithSession(msg.session, Number(msg.position_sec || 0));
+      const v = $('tv-video');
+      if (v) {
+        if (msg.is_playing === false) {
+          v.addEventListener('canplay', () => { v.pause(); }, { once: true });
+        }
+        setTimeout(() => { state.player.syncplayApplying = false; }, 600);
+      } else {
+        state.player.syncplayApplying = false;
+      }
+      apiPost('/api/jellyfin/syncplay/action', {
+        action: 'ready',
+        position_sec: Number(msg.position_sec || 0),
+      }).catch(() => {});
+      return;
+    }
+    if (type === 'syncplay_command' && state.player.open && state.player.mediaEvents) {
+      const v = $('tv-video');
+      if (v) {
+        state.player.syncplayApplying = true;
+        const targetPos = Number(msg.position_sec || 0);
+        if (Number.isFinite(targetPos) && Math.abs((v.currentTime || 0) - targetPos) > 0.8) {
+          v.currentTime = Math.max(0, targetPos);
+        }
+        const cmd = String(msg.command || '').toLowerCase();
+        if (cmd === 'play' || cmd === 'unpause') {
+          v.play().catch(() => {});
+        } else if (cmd === 'pause') {
+          v.pause();
+        } else if (cmd === 'stop') {
+          closePlayer(false);
+        }
+        wakePlayerOsd();
+        setTimeout(() => { state.player.syncplayApplying = false; }, 350);
+        apiPost('/api/jellyfin/syncplay/action', {
+          action: 'ready',
+          position_sec: targetPos,
+        }).catch(() => {});
+      }
       return;
     }
     if (type === 'play_iptv' && modules().iptv && msg.channel_id) {
@@ -1846,12 +1891,26 @@
     ensureFocus();
   }
 
+  function relaySyncPlayAction(action, positionSec) {
+    if (!state.tv?.syncplay?.active || state.player.syncplayApplying) return;
+    if (state.player.session?.source_type !== 'jellyfin') return;
+    apiPost('/api/jellyfin/syncplay/action', {
+      action,
+      position_sec: Number(positionSec || 0),
+    }).catch(() => {});
+  }
+
   function togglePlayPause() {
     if (state.player.open) {
       if (!state.player.mediaEvents) return;
       const v = $('tv-video');
-      if (v.paused) v.play().catch(() => {});
-      else v.pause();
+      if (v.paused) {
+        v.play().catch(() => {});
+        relaySyncPlayAction('play', v.currentTime || 0);
+      } else {
+        v.pause();
+        relaySyncPlayAction('pause', v.currentTime || 0);
+      }
       wakePlayerOsd();
       return;
     }
@@ -1882,8 +1941,18 @@
     $('player-buffering')?.setAttribute('role', 'status');
     $('player-back').onclick = () => closePlayer(false);
     $('osd-playpause').onclick = togglePlayPause;
-    $('osd-rew').onclick = () => { video.currentTime = Math.max(0, video.currentTime - 10); wakePlayerOsd(); };
-    $('osd-fwd').onclick = () => { video.currentTime = Math.min(video.duration || 99999, video.currentTime + 10); wakePlayerOsd(); };
+    $('osd-rew').onclick = () => {
+      const target = Math.max(0, video.currentTime - 10);
+      video.currentTime = target;
+      relaySyncPlayAction('seek', target);
+      wakePlayerOsd();
+    };
+    $('osd-fwd').onclick = () => {
+      const target = Math.min(video.duration || 99999, video.currentTime + 10);
+      video.currentTime = target;
+      relaySyncPlayAction('seek', target);
+      wakePlayerOsd();
+    };
     $('osd-audio-btn').onclick = () => openTrackPicker('audio');
     $('osd-subs-btn').onclick = () => openTrackPicker('subs');
     const zap = $('osd-zap-btn');
@@ -1898,7 +1967,9 @@
       const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
       const dur = video.duration || state.player.session?.item?.runtime_seconds || 0;
       if (dur > 0) {
-        video.currentTime = ratio * dur;
+        const target = ratio * dur;
+        video.currentTime = target;
+        relaySyncPlayAction('seek', target);
         wakePlayerOsd();
       }
     });

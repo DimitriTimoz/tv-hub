@@ -693,6 +693,17 @@ iptv:
         self.assertEqual(upd.status_code, 200)
         self.assertEqual(upd.json()["mode"], "mirror")
 
+    def test_syncplay_endpoints_and_group_list(self):
+        with patch.object(self.client.app.state.syncplay, "list_groups", AsyncMock(return_value=[
+            {"group_id": "grp-1", "group_name": "Test Party", "participants": ["Alice"], "state": "Playing", "playing_item_id": "item-1", "last_updated": ""}
+        ])):
+            res = self.client.get("/api/jellyfin/syncplay/groups")
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertEqual(len(data["groups"]), 1)
+            self.assertEqual(data["groups"][0]["group_name"], "Test Party")
+            self.assertFalse(data["state"]["active"])
+
 
 if __name__ == "__main__":
     unittest.main()
