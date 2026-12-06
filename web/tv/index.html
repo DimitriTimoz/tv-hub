@@ -162,9 +162,12 @@
     <aside id="zap-drawer" class="zap-drawer hidden"></aside>
   </div>
 
-  <!-- Fullscreen Ken Burns Photo Slideshow -->
+  <!-- Fullscreen Uncropped Photo Slideshow -->
   <div id="slideshow-overlay" class="slideshow-overlay hidden">
-    <div id="slideshow-stage" class="slideshow-stage"></div>
+    <div id="slideshow-stage" class="slideshow-stage">
+      <div id="slideshow-backdrop" class="stage-backdrop"></div>
+      <img id="slideshow-img" class="stage-photo" alt="" />
+    </div>
     <div class="slideshow-meta">
       <div id="slideshow-date" class="slideshow-date"></div>
       <div id="slideshow-location" class="slideshow-location"></div>
@@ -215,6 +218,8 @@
   <!-- Apple TV Screensaver -->
   <div id="screensaver-overlay" class="screensaver-overlay hidden">
     <div id="screensaver-bg" class="screensaver-bg"></div>
+    <div id="screensaver-backdrop" class="stage-backdrop hidden"></div>
+    <img id="screensaver-img" class="stage-photo hidden" alt="" />
     <canvas id="screensaver-canvas" class="screensaver-canvas hidden"></canvas>
     <video id="screensaver-video" class="screensaver-video hidden" autoplay loop muted playsinline></video>
     <div class="screensaver-vignette"></div>

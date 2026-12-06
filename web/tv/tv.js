@@ -2445,7 +2445,7 @@
         <div class="grid-3">
           ${state.photos.albums.map((a) => `
             <button class="glass-card" data-focus data-album-id="${esc(a.id)}" style="display:flex; gap:18px; align-items:center;">
-              <img src="${esc(a.cover_url)}" style="width:128px; height:90px; border-radius:14px; object-fit:cover; background:#141c2b;" alt="" />
+              <img src="${esc(a.cover_url)}" style="width:128px; height:90px; border-radius:14px; object-fit:contain; background:#0d111a;" alt="" />
               <div>
                 <div class="glass-card-title">${esc(a.name)}</div>
                 <div class="glass-card-sub">${esc(t('photos.photoCount', { count: a.asset_count }))}</div>
@@ -2460,7 +2460,10 @@
         <div class="grid-4">
           ${state.photos.memories.slice(0, 12).map((m, idx) => `
             <button class="landscape-card" data-focus data-mem-idx="${idx}" style="width:100%;">
-              <div class="landscape-thumb"><img src="${esc(m.thumb_url)}" loading="lazy" alt="" /></div>
+              <div class="photo-thumb">
+                <div class="photo-thumb-bg" style="background-image:${esc(cssUrl(m.thumb_url))}"></div>
+                <img src="${esc(m.thumb_url)}" loading="lazy" alt="" />
+              </div>
               <div class="poster-meta">${esc(m.date)} ${m.location ? `· ${esc(m.location)}` : ''}</div>
             </button>
           `).join('')}
@@ -2519,10 +2522,34 @@
     ensureFocus();
   }
 
+  function applyStageImage(backdropEl, imgEl, url) {
+    const raw = String(url ?? '').trim();
+    if (!raw || !(raw.startsWith('/') || /^https?:\/\//i.test(raw)) || !imgEl) return;
+    if (backdropEl) {
+      backdropEl.style.backgroundImage = cssUrl(raw);
+      backdropEl.classList.remove('hidden');
+    }
+    imgEl.classList.remove('hidden');
+    if (imgEl.dataset.src === raw) return;
+    imgEl.dataset.src = raw;
+    imgEl.style.opacity = '0';
+    let done = false;
+    const reveal = () => {
+      if (done) return;
+      done = true;
+      imgEl.style.opacity = '1';
+    };
+    imgEl.onload = reveal;
+    imgEl.onerror = reveal;
+    imgEl.src = raw;
+    if (imgEl.complete && imgEl.naturalWidth > 0) reveal();
+    else setTimeout(reveal, 700);
+  }
+
   function drawSlideshowFrame() {
     const item = state.photos.slideshowItems[state.photos.slideshowIdx];
     if (!item) return;
-    $('slideshow-stage').style.backgroundImage = cssUrl(item.preview_url);
+    applyStageImage($('slideshow-backdrop'), $('slideshow-img'), item.preview_url);
     $('slideshow-date').textContent = item.date || t('photos.memory');
     $('slideshow-location').textContent = item.location || item.description || `${state.photos.slideshowIdx + 1} / ${state.photos.slideshowItems.length}`;
   }
@@ -3449,11 +3476,22 @@
     const request = ++state.screensaver.request;
     const ss = $('screensaver-overlay');
     const bg = $('screensaver-bg');
+    const ssBackdrop = $('screensaver-backdrop');
+    const ssImg = $('screensaver-img');
     stopFireplaceRenderer();
     ss.classList.remove('is-fireplace');
     bg.classList.remove('screensaver-fireplace', 'hidden');
     bg.style.background = '';
     bg.style.backgroundImage = '';
+    if (ssBackdrop) {
+      ssBackdrop.classList.add('hidden');
+      ssBackdrop.style.backgroundImage = '';
+    }
+    if (ssImg) {
+      ssImg.classList.add('hidden');
+      delete ssImg.dataset.src;
+      ssImg.removeAttribute('src');
+    }
     $('ss-caption').textContent = '';
     state.screensaver.active = true;
     ss.classList.remove('hidden');
@@ -3504,12 +3542,13 @@
     }
 
     if (!state.screensaver.active || request !== state.screensaver.request) return;
+    bg.classList.add('hidden');
     state.screensaver.slides = slides;
     state.screensaver.slideIdx = 0;
     const drawSlide = () => {
       const s = state.screensaver.slides[state.screensaver.slideIdx];
       if (!s) return;
-      bg.style.backgroundImage = cssUrl(s.url);
+      applyStageImage(ssBackdrop, ssImg, s.url);
       $('ss-caption').textContent = s.caption || '';
     };
     drawSlide();
@@ -3529,6 +3568,8 @@
     if (!state.player.open) stopAmbilightLoop(true);
     $('screensaver-overlay').classList.remove('is-fireplace');
     $('screensaver-bg').classList.remove('hidden');
+    $('screensaver-backdrop')?.classList.add('hidden');
+    $('screensaver-img')?.classList.add('hidden');
     if (state.screensaver.timer) clearInterval(state.screensaver.timer);
     $('screensaver-overlay').classList.add('hidden');
     pushTvState({ screensaver_active: false });
