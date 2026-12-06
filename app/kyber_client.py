@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import os
+import pwd
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +44,31 @@ class KyberClient:
     async def close(self) -> None:
         await self._http.aclose()
 
+    def _ssh_env(self) -> dict[str, str] | None:
+        uid = os.getuid()
+        try:
+            pwd.getpwuid(uid)
+            return None
+        except KeyError:
+            pass
+        wrapper = next(
+            (p for p in glob.glob("/usr/lib/**/libnss_wrapper.so*", recursive=True) if os.path.isfile(p)),
+            "",
+        )
+        if not wrapper:
+            return None
+        gid = os.getgid()
+        passwd_path = Path(f"/tmp/tv-hub-passwd-{uid}")
+        group_path = Path(f"/tmp/tv-hub-group-{gid}")
+        passwd_path.write_text(f"tvhub:x:{uid}:{gid}:TV Hub:/tmp:/bin/sh\n", encoding="utf-8")
+        group_path.write_text(f"tvhub:x:{gid}:\n", encoding="utf-8")
+        env = os.environ.copy()
+        existing_preload = env.get("LD_PRELOAD", "").strip()
+        env["LD_PRELOAD"] = f"{wrapper}:{existing_preload}" if existing_preload else wrapper
+        env["NSS_WRAPPER_PASSWD"] = str(passwd_path)
+        env["NSS_WRAPPER_GROUP"] = str(group_path)
+        return env
+
     async def _ssh_ctl(self, action: str) -> tuple[bool, str]:
         if not self.ssh_key_path.is_file():
             return False, "SSH key file is missing"
@@ -55,6 +82,7 @@ class KyberClient:
             "-o", "ConnectTimeout=5",
             "--", destination,
             self._commands[action],
+            env=self._ssh_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
