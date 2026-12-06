@@ -556,6 +556,9 @@ async def dispatch_command(app_inst: FastAPI, command: str, data: dict[str, Any]
         except HTTPException as exc:
             return {"ok": False, "error": exc.detail}
 
+    if command in ("home", "back"):
+        kyber.send_window_command("CLOSE_EXTRA")
+
     if hub.tv_state.get("power") == "standby" and command in (
         "home", "back", "select", "up", "down", "left", "right", "play", "play_pause", "control_center", "screensaver",
         "channel_up", "channel_down", "open_keyboard",

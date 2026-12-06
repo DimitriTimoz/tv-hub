@@ -634,6 +634,20 @@ iptv:
         self.assertTrue(response.json()["api_ready"])
         self.assertFalse(response.json()["has_container_control"])
 
+    def test_navigation_can_close_the_fullscreen_kiosk(self) -> None:
+        for command in ("home", "back", "select"):
+            with (
+                self.subTest(command=command),
+                patch.object(app.state.kyber, "send_window_command") as window,
+                patch.object(app.state.hub, "broadcast_to_tv", new_callable=AsyncMock) as broadcast,
+            ):
+                self.assertTrue(self.client.post("/api/tv/command", json={"command": command}).json()["ok"])
+                if command == "select":
+                    window.assert_not_called()
+                else:
+                    window.assert_called_once_with("CLOSE_EXTRA")
+                broadcast.assert_awaited_once_with({"type": "command", "command": command, "data": {}})
+
     def test_toml_config_validation_and_schema_endpoint(self) -> None:
         schema = self.client.get("/api/config/schema")
         self.assertEqual(schema.status_code, 200)
