@@ -1,8 +1,9 @@
-"""Music Assistant client, curated French/world live radios, ambient streams, and LRCLIB lyrics."""
+"""Music Assistant client, curated live radio stations, ambient streams, and LRCLIB lyrics."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 from urllib.parse import urlencode
 
@@ -12,8 +13,8 @@ CURATED_RADIOS: list[dict[str, Any]] = [
     {
         "id": "radio_fip",
         "name": "FIP",
-        "subtitle": "Éclectique · Radio France",
-        "genre": "Éclectique",
+        "subtitle": "Eclectic music from Radio France",
+        "genre": "Eclectic",
         "stream_url": "https://icecast.radiofrance.fr/fip-hifi.aac",
         "accent": "#e2187b",
         "badge": "HI-FI",
@@ -21,7 +22,7 @@ CURATED_RADIOS: list[dict[str, Any]] = [
     {
         "id": "radio_fip_jazz",
         "name": "FIP Jazz",
-        "subtitle": "Jazz moderne & classiques",
+        "subtitle": "Modern jazz and classics",
         "genre": "Jazz",
         "stream_url": "https://icecast.radiofrance.fr/fipjazz-hifi.aac",
         "accent": "#d97706",
@@ -30,11 +31,11 @@ CURATED_RADIOS: list[dict[str, Any]] = [
     {
         "id": "radio_fip_electro",
         "name": "FIP Électro",
-        "subtitle": "Électro & Downtempo",
-        "genre": "Électro",
+        "subtitle": "Electronic and downtempo",
+        "genre": "Electronic",
         "stream_url": "https://icecast.radiofrance.fr/fipelectro-hifi.aac",
         "accent": "#06b6d4",
-        "badge": "ÉLECTRO",
+        "badge": "ELECTRONIC",
     },
     {
         "id": "radio_fip_groove",
@@ -48,17 +49,17 @@ CURATED_RADIOS: list[dict[str, Any]] = [
     {
         "id": "radio_france_inter",
         "name": "France Inter",
-        "subtitle": "Info, Culture & Humour",
-        "genre": "Généraliste",
+        "subtitle": "News, culture and comedy",
+        "genre": "General interest",
         "stream_url": "https://icecast.radiofrance.fr/franceinter-hifi.aac",
         "accent": "#e11d48",
-        "badge": "DIRECT",
+        "badge": "LIVE",
     },
     {
         "id": "radio_nova",
         "name": "Radio Nova",
-        "subtitle": "Le Grand Mix",
-        "genre": "Groove & World",
+        "subtitle": "A global music mix",
+        "genre": "Groove and world music",
         "stream_url": "https://novazz.ice.infomaniak.ch/novazz-128.mp3",
         "accent": "#f97316",
         "badge": "MIX",
@@ -66,7 +67,7 @@ CURATED_RADIOS: list[dict[str, Any]] = [
     {
         "id": "radio_tsf_jazz",
         "name": "TSF Jazz",
-        "subtitle": "Tout le jazz, rien que le jazz",
+        "subtitle": "Jazz around the clock",
         "genre": "Jazz",
         "stream_url": "https://tsfjazz.ice.infomaniak.ch/tsfjazz-high.mp3",
         "accent": "#eab308",
@@ -84,8 +85,8 @@ CURATED_RADIOS: list[dict[str, Any]] = [
     {
         "id": "radio_drone_zone",
         "name": "SomaFM Drone Zone",
-        "subtitle": "Ambiance atmosphérique profonde",
-        "genre": "Ambiance",
+        "subtitle": "Deep atmospheric ambient",
+        "genre": "Ambient",
         "stream_url": "https://ice2.somafm.com/dronezone-256-mp3",
         "accent": "#3b82f6",
         "badge": "AMBIENT",
@@ -105,9 +106,25 @@ CURATED_RADIOS: list[dict[str, Any]] = [
 class MusicClient:
     """Async Music Assistant API wrapper + radio & LRCLIB lyrics helper."""
 
-    def __init__(self, cfg: dict[str, Any]) -> None:
-        self.base_url = (cfg.get("url") or "http://127.0.0.1:8095").rstrip("/")
+    def __init__(self, cfg: dict[str, Any], radios: list[dict[str, Any]] | None = None) -> None:
+        self.base_url = (cfg.get("url") or "").rstrip("/")
         self.token = cfg.get("token") or ""
+        self.radios = CURATED_RADIOS
+        if isinstance(radios, list):
+            self.radios = []
+            for radio in radios:
+                if not isinstance(radio, dict):
+                    continue
+                name = radio.get("name")
+                url = radio.get("stream_url") or radio.get("url")
+                if isinstance(name, str) and isinstance(url, str) and url:
+                    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+                    self.radios.append({
+                        **radio, "id": radio.get("id") or f"radio_{slug}", "name": name, "stream_url": url,
+                        "subtitle": radio.get("subtitle") or "", "genre": radio.get("genre") or "Radio",
+                        "artwork_url": radio.get("artwork_url") or radio.get("logo") or "",
+                        "accent": radio.get("accent") or "#2563eb", "badge": radio.get("badge") or "LIVE",
+                    })
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(10.0, connect=4.0),
             follow_redirects=True,
@@ -117,7 +134,7 @@ class MusicClient:
         await self._http.aclose()
 
     async def _ma_cmd(self, command: str, args: dict[str, Any] | None = None) -> Any:
-        if not self.token:
+        if not self.base_url or not self.token:
             return None
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         payload: dict[str, Any] = {"command": command}
@@ -182,7 +199,7 @@ class MusicClient:
             "players": players,
             "playlists": playlists,
             "tracks": tracks,
-            "radios": CURATED_RADIOS,
+            "radios": self.radios,
         }
 
     async def player_command(self, player_id: str, action: str, value: Any = None) -> Any:
@@ -213,7 +230,7 @@ class MusicClient:
         try:
             resp = await self._http.get(
                 f"https://lrclib.net/api/get?{urlencode(params)}",
-                headers={"User-Agent": "TimozTV/1.0"},
+                headers={"User-Agent": "TVHub/1.0"},
                 timeout=4.5,
             )
             if resp.status_code != 200:

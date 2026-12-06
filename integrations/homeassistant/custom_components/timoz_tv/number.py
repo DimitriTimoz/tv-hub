@@ -1,4 +1,4 @@
-"""Number entity for Timoz TV sleep timer."""
+"""Number entity for the TV Hub sleep timer."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class TimozTvSleepTimerNumber(CoordinatorEntity[TimozTvCoordinator], NumberEntit
     """Sleep timer in minutes (0 = disabled)."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Minuterie Veille"
+    _attr_name = "TV Hub Sleep Timer"
     _attr_unique_id = "timoz_tv_sleep_timer"
     _attr_icon = "mdi:timer-outline"
     _attr_native_min_value = 0

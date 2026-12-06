@@ -1,4 +1,4 @@
-"""Timoz TV custom integration for Home Assistant."""
+"""TV Hub custom integration for Home Assistant."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema({
                 vol.Optional("show", default=True): cv.boolean,
                 vol.Optional("duration", default=18): vol.Coerce(int),
-                vol.Optional("title", default="Caméra Salon"): cv.string,
+                vol.Optional("title", default="Camera"): cv.string,
             }),
         )
         hass.services.async_register(

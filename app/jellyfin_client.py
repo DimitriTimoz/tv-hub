@@ -8,13 +8,12 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
 from .config import IMAGE_CACHE_DIR
 
-CLIENT_HEADER = 'MediaBrowser Client="TimozTV", Device="Salon TV", DeviceId="timoz-tv-nuc-01", Version="1.0.0"'
 MAX_IMAGE_CACHE_BYTES = 450 * 1024 * 1024  # 450 MiB cap
 
 
@@ -106,12 +105,18 @@ class JellyfinClient:
     """Async Jellyfin client with automatic token refresh and bounded image cache."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
-        self.base_url = (cfg.get("url") or "https://stream.timoz.fr").rstrip("/")
+        self.base_url = (cfg.get("url") or "").rstrip("/")
         self.username = cfg.get("username") or ""
         self.password = cfg.get("password") or ""
-        self.device_id = "timoz-tv-nuc-01"
-        self._user_id: str | None = None
-        self._token: str | None = None
+        self.device_id = cfg.get("device_id") or cfg.get("client_device_id") or "tv-hub-01"
+        device_name = cfg.get("device_name") or "TV Hub"
+        self._client_header = (
+            f'MediaBrowser Client="TV Hub", Device="{quote(device_name, safe=" ")}", '
+            f'DeviceId="{quote(self.device_id, safe=" ")}", Version="1.0.0"'
+        )
+        self.api_key = cfg.get("api_key") or ""
+        self._user_id: str | None = cfg.get("user_id") if self.api_key else None
+        self._token: str | None = self.api_key or None
         self._auth_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(20.0, connect=6.0),
@@ -124,19 +129,33 @@ class JellyfinClient:
 
     def _auth_header(self) -> str:
         if self._token:
-            return f'{CLIENT_HEADER}, Token="{self._token}"'
-        return CLIENT_HEADER
+            return f'{self._client_header}, Token="{self._token}"'
+        return self._client_header
 
     async def ensure_auth(self, force: bool = False) -> tuple[str, str]:
-        if self._user_id and self._token and not force:
+        if not self.base_url:
+            raise ConnectionError("Jellyfin is not configured")
+        if self._user_id and self._token and (self.api_key or not force):
             return self._user_id, self._token
         async with self._auth_lock:
-            if self._user_id and self._token and not force:
+            if self._user_id and self._token and (self.api_key or not force):
                 return self._user_id, self._token
+            if self.api_key:
+                resp = await self._http.get(f"{self.base_url}/Users", headers={"Authorization": self._auth_header()})
+                resp.raise_for_status()
+                self._user_id = next((
+                    user["Id"] for user in resp.json()
+                    if user.get("Id") and not (user.get("Policy") or {}).get("IsDisabled")
+                    and (not self.username or (user.get("Name") or "").casefold() == self.username.casefold())
+                ), None)
+                if self._user_id is None:
+                    raise RuntimeError("No matching Jellyfin user found for the API key")
+                return self._user_id, self.api_key
+
             resp = await self._http.post(
                 f"{self.base_url}/Users/AuthenticateByName",
                 json={"Username": self.username, "Pw": self.password},
-                headers={"Authorization": CLIENT_HEADER, "Accept": "application/json"},
+                headers={"Authorization": self._client_header, "Accept": "application/json"},
             )
             resp.raise_for_status()
             data = resp.json()
@@ -149,7 +168,7 @@ class JellyfinClient:
         headers = dict(kwargs.pop("headers", {}) or {})
         headers["Authorization"] = self._auth_header()
         resp = await self._http.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
-        if resp.status_code == 401:
+        if resp.status_code == 401 and not self.api_key:
             await self.ensure_auth(force=True)
             headers["Authorization"] = self._auth_header()
             resp = await self._http.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
@@ -536,7 +555,7 @@ class JellyfinClient:
         if query_string:
             target = f"{target}?{query_string}"
         resp = await self._http.get(target, headers={"Authorization": self._auth_header()})
-        if resp.status_code == 401:
+        if resp.status_code == 401 and not self.api_key:
             await self.ensure_auth(force=True)
             resp = await self._http.get(target, headers={"Authorization": self._auth_header()})
         resp.raise_for_status()
@@ -560,7 +579,7 @@ class JellyfinClient:
         url = f"{self.base_url}/Videos/{item_id}/stream?Static=true&MediaSourceId={media_source_id}&DeviceId={self.device_id}"
         req = self._http.build_request("GET", url, headers=headers)
         resp = await self._http.send(req, stream=True)
-        if resp.status_code == 401:
+        if resp.status_code == 401 and not self.api_key:
             await resp.aclose()
             await self.ensure_auth(force=True)
             headers["Authorization"] = self._auth_header()

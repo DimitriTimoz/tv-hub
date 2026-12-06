@@ -1,4 +1,4 @@
-"""Remote entity platform for Timoz TV (D-Pad, Home, Back, Control Center)."""
+"""Remote entity platform for TV Hub (D-Pad, Home, Back, Control Center)."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ async def async_setup_entry(
 
 
 class TimozTvRemote(CoordinatorEntity[TimozTvCoordinator], RemoteEntity):
-    """Remote controller for Timoz TV."""
+    """Remote controller for TV Hub."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Remote"
+    _attr_name = "TV Hub Remote"
     _attr_unique_id = "timoz_tv_remote"
 
     def __init__(self, coordinator: TimozTvCoordinator) -> None:

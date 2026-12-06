@@ -1,4 +1,4 @@
-"""Sensor entity reporting the active Timoz TV app/view."""
+"""Sensor entity reporting the active TV Hub app/view."""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ async def async_setup_entry(
 
 
 class TimozTvCurrentAppSensor(CoordinatorEntity[TimozTvCoordinator], SensorEntity):
-    """Active view/app on Timoz TV."""
+    """Active view/app on TV Hub."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Application"
+    _attr_name = "TV Hub Active App"
     _attr_unique_id = "timoz_tv_current_app"
     _attr_icon = "mdi:apps"
 
@@ -34,6 +34,6 @@ class TimozTvCurrentAppSensor(CoordinatorEntity[TimozTvCoordinator], SensorEntit
     @property
     def native_value(self) -> str:
         if self.coordinator.data.get("power") == "standby":
-            return "Veille"
+            return "Standby"
         app = str(self.coordinator.data.get("active_app") or "home")
         return APP_TO_SOURCE.get(app, app)

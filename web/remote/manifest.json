@@ -1,7 +1,7 @@
 {
-  "name": "Timoz TV Remote",
-  "short_name": "Timoz TV",
-  "description": "Télécommande iOS Apple TV pour Timoz TV & Maison",
+  "name": "TV Hub Remote",
+  "short_name": "TV Hub",
+  "description": "iOS-style smart TV remote, touchpad, quick media launcher, and Home Assistant control",
   "start_url": "/remote/",
   "scope": "/remote/",
   "display": "standalone",

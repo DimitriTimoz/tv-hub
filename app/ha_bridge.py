@@ -10,14 +10,17 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from .config import contains_blocked_entity, load_state, save_state
+from .config import contains_blocked_entity, get_public_config, load_state, normalize_screensaver_mode, save_state
 from .system_control import get_airplay_status, get_audio_status, read_hdmi_dpms
 
 
 class BridgeHub:
     """Coordinates bidirectional state sync between Home Assistant, TV UI, and Mobile Remote."""
 
-    def __init__(self, bridge_token: str) -> None:
+    def __init__(self, bridge_token: str, public_config: dict[str, Any] | None = None) -> None:
+        public_config = public_config if public_config is not None else get_public_config({})
+        self.blocked_entities = public_config["home_assistant"]["blocked_entities"]
+        self.photos_enabled = public_config["modules"]["photos"]
         self.bridge_token = bridge_token
         self.ha_ws: WebSocket | None = None
         self.ha_entities: dict[str, dict[str, Any]] = {}
@@ -31,8 +34,8 @@ class BridgeHub:
             "playback_state": "idle",  # idle | playing | paused | buffering
             "active_app": "home",
             "source_type": "home",  # home | jellyfin | music | radio | photos | youtube | camera | airplay
-            "title": "Timoz TV",
-            "subtitle": "Accueil · Prêt",
+            "title": public_config["app"]["name"],
+            "subtitle": "Home · Ready",
             "series_name": "",
             "season_number": None,
             "episode_number": None,
@@ -47,10 +50,10 @@ class BridgeHub:
             "volume": 60,
             "muted": False,
             "audio_output": persisted.get("audio_output", "auto"),
-            "active_audio_label": "TV Toshiba (HDMI)",
+            "active_audio_label": public_config["app"]["audio_hdmi_label"],
             "audio_sinks": [],
             "ambilight_hue": bool(persisted.get("ambilight_hue", False)),
-            "screensaver_mode": persisted.get("screensaver_mode", "Souvenirs Immich"),
+            "screensaver_mode": normalize_screensaver_mode(persisted["screensaver_mode"], self.photos_enabled),
             "screensaver_active": False,
             "sleep_timer_minutes": int(persisted.get("sleep_timer_minutes", 0)),
             "sleep_timer_end_ts": float(persisted.get("sleep_timer_end_ts", 0.0)),
@@ -66,7 +69,7 @@ class BridgeHub:
         return {
             eid: data
             for eid, data in self.ha_entities.items()
-            if not contains_blocked_entity(eid)
+            if not contains_blocked_entity(eid, self.blocked_entities)
         }
 
     async def refresh_system_telemetry(self) -> None:
@@ -148,11 +151,11 @@ class BridgeHub:
         return_response: bool = False,
     ) -> Any:
         data = service_data or {}
-        blocked = contains_blocked_entity(data)
+        blocked = contains_blocked_entity([f"{domain}.{service}", data], self.blocked_entities)
         if blocked:
-            raise PermissionError(f"Entité protégée interdite : {blocked}")
+            raise PermissionError(f"Protected entity: {blocked}")
         if self.ha_ws is None:
-            raise ConnectionError("Home Assistant bridge déconnecté")
+            raise ConnectionError("Home Assistant bridge is disconnected")
 
         req_id = secrets.token_hex(8)
         loop = asyncio.get_running_loop()
@@ -177,18 +180,18 @@ class BridgeHub:
             if ok:
                 fut.set_result(result)
             else:
-                fut.set_exception(RuntimeError(error or "Erreur service Home Assistant"))
+                fut.set_exception(RuntimeError(error or "Home Assistant service failed"))
 
     async def update_ha_entities(self, entities: dict[str, dict[str, Any]], replace: bool = False) -> None:
         if replace:
             self.ha_entities = {
                 eid: data
                 for eid, data in entities.items()
-                if not contains_blocked_entity(eid)
+                if not contains_blocked_entity(eid, self.blocked_entities)
             }
         else:
             for eid, data in entities.items():
-                if not contains_blocked_entity(eid):
+                if not contains_blocked_entity(eid, self.blocked_entities):
                     self.ha_entities[eid] = data
         msg = {"type": "ha_entities", "entities": self.get_public_ha_entities()}
         await asyncio.gather(

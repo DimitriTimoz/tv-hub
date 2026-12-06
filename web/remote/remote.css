@@ -1,4 +1,4 @@
-/* Timoz TV — Obsidian & Platinum iOS Siri Remote PWA */
+/* TV Hub — Obsidian & Platinum iOS Siri Remote PWA */
 
 :root {
   --bg: #050507;
@@ -170,7 +170,7 @@ input {
 }
 
 /* =========================================================================
-   TAB 1 : TÉLÉCOMMANDE (ZERO SCROLL 100dvh)
+   TAB 1 : REMOTE (ZERO SCROLL 100dvh)
    ========================================================================= */
 .r-view-remote {
   padding: max(10px, env(safe-area-inset-top)) 14px 10px;
@@ -408,11 +408,12 @@ input {
 .r-ctx-quick {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
 
 .r-qpill {
+  min-width: 0;
   height: 40px;
   padding: 0 6px;
   border-radius: 13px;
@@ -803,7 +804,7 @@ input {
 }
 
 /* =========================================================================
-   Boutons physiques Siri Remote (2 rangées compactes)
+   Physical Remote Keys (2 compact rows)
    ========================================================================= */
 .r-physical-keys {
   flex-shrink: 0;
@@ -818,15 +819,16 @@ input {
 }
 
 .r-keys-row1 {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .r-keys-row2 {
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
 }
 
 .r-key {
+  min-width: 0;
   height: 54px;
   border-radius: 16px;
   border: 1px solid var(--border);
@@ -1231,7 +1233,7 @@ input {
 }
 
 /* =========================================================================
-   TAB 2 : MÉDIAS
+   TAB 2 : MEDIA
    ========================================================================= */
 .r-subtabs {
   display: grid;
@@ -1761,8 +1763,20 @@ input {
 }
 
 /* =========================================================================
-   TAB 3 : MAISON
+   TAB 3 : HOME
    ========================================================================= */
+.r-lights-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.r-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .r-light-item {
   display: flex;
   flex-direction: column;
@@ -1820,12 +1834,14 @@ input {
 
 .r-scenes-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
 .r-scene-tile {
+  min-width: 0;
   height: 64px;
+  padding: 0 6px;
   border-radius: 14px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.05);
@@ -1839,6 +1855,13 @@ input {
   font-weight: 600;
   cursor: pointer;
   transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.r-scene-tile span {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .r-scene-tile:active {
@@ -1936,11 +1959,12 @@ input {
 
 .r-shortcuts-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .r-shortcut-btn {
+  min-width: 0;
   height: 48px;
   padding: 0 12px;
   border-radius: 14px;
@@ -1960,6 +1984,12 @@ input {
 .r-shortcut-btn:active {
   transform: scale(0.96);
   background: rgba(255, 255, 255, 0.14);
+}
+
+.r-shortcut-btn span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .r-sinks-list {
@@ -1992,7 +2022,7 @@ input {
 }
 
 /* =========================================================================
-   TAB 4 : CLAVIER & IA
+   TAB 4 : KEYBOARD & AI
    ========================================================================= */
 .r-kbd-actions {
   display: grid;
@@ -2044,12 +2074,12 @@ input {
 }
 
 /* =========================================================================
-   Bottom Tab Bar (Fixe en bas, style iOS natif)
+   Bottom Tab Bar (Fixed iOS-style bar)
    ========================================================================= */
 .r-tabbar {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 6px 8px max(8px, env(safe-area-inset-bottom));
   background: rgba(12, 12, 15, 0.90);
   backdrop-filter: blur(26px);
@@ -2059,6 +2089,7 @@ input {
 }
 
 .r-tab {
+  min-width: 0;
   border: none;
   background: transparent;
   color: var(--text-3);

@@ -34,7 +34,7 @@ class ImmichClient:
     """Async Immich client proxying albums, memories, and image previews."""
 
     def __init__(self, cfg: dict[str, Any]) -> None:
-        self.base_url = (cfg.get("url") or "https://photos.timoz.fr").rstrip("/")
+        self.base_url = (cfg.get("url") or "").rstrip("/")
         self.api_key = cfg.get("api_key") or ""
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(15.0, connect=5.0),
@@ -48,7 +48,7 @@ class ImmichClient:
         return {"x-api-key": self.api_key, "Accept": "application/json"}
 
     async def get_albums(self) -> list[dict[str, Any]]:
-        if not self.api_key:
+        if not self.base_url or not self.api_key:
             return []
         resp = await self._http.get(f"{self.base_url}/api/albums", headers=self._headers())
         resp.raise_for_status()
@@ -67,7 +67,7 @@ class ImmichClient:
         return out
 
     async def get_album_assets(self, album_id: str, limit: int = 80) -> dict[str, Any]:
-        if not self.api_key:
+        if not self.base_url or not self.api_key:
             return {"album": None, "assets": []}
         resp = await self._http.get(f"{self.base_url}/api/albums/{album_id}", headers=self._headers())
         resp.raise_for_status()
@@ -87,7 +87,7 @@ class ImmichClient:
         }
 
     async def get_random_memories(self, size: int = 24) -> list[dict[str, Any]]:
-        if not self.api_key:
+        if not self.base_url or not self.api_key:
             return []
         resp = await self._http.post(
             f"{self.base_url}/api/search/random",

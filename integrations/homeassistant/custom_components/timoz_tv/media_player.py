@@ -1,4 +1,4 @@
-"""Media Player platform for Timoz TV."""
+"""Media Player platform for TV Hub."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import APP_TO_SOURCE, DOMAIN, SOURCE_TO_APP
+from .const import APP_TO_SOURCE, DOMAIN, SOURCE_OPTIONS, SOURCE_TO_APP
 from .coordinator import TimozTvCoordinator
 
 
@@ -28,10 +28,10 @@ async def async_setup_entry(
 
 
 class TimozTvMediaPlayer(CoordinatorEntity[TimozTvCoordinator], MediaPlayerEntity):
-    """Represents the NUC Smart TV connected via HDMI to the Toshiba TV."""
+    """Represents the TV Hub media player running on the kiosk host."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV"
+    _attr_name = "TV Hub"
     _attr_unique_id = "timoz_tv_media_player"
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_supported_features = (
@@ -54,7 +54,7 @@ class TimozTvMediaPlayer(CoordinatorEntity[TimozTvCoordinator], MediaPlayerEntit
     def __init__(self, coordinator: TimozTvCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_device_info = coordinator.device_info
-        self._attr_source_list = list(SOURCE_TO_APP.keys())
+        self._attr_source_list = list(SOURCE_OPTIONS)
 
     @property
     def state(self) -> MediaPlayerState:
@@ -81,7 +81,7 @@ class TimozTvMediaPlayer(CoordinatorEntity[TimozTvCoordinator], MediaPlayerEntit
 
     @property
     def media_title(self) -> str | None:
-        return self.coordinator.data.get("title") or "Timoz TV"
+        return self.coordinator.data.get("title") or "TV Hub"
 
     @property
     def media_series_title(self) -> str | None:
@@ -125,7 +125,7 @@ class TimozTvMediaPlayer(CoordinatorEntity[TimozTvCoordinator], MediaPlayerEntit
     @property
     def source(self) -> str | None:
         app = self.coordinator.data.get("active_app") or "home"
-        return APP_TO_SOURCE.get(app, "À la une")
+        return APP_TO_SOURCE.get(app, "Home")
 
     @property
     def sound_mode(self) -> str | None:
@@ -134,7 +134,7 @@ class TimozTvMediaPlayer(CoordinatorEntity[TimozTvCoordinator], MediaPlayerEntit
     @property
     def sound_mode_list(self) -> list[str] | None:
         sinks = self.coordinator.data.get("audio_sinks") or []
-        return [str(s["label"]) for s in sinks if s.get("label")] or ["TV Toshiba (HDMI)"]
+        return [str(s["label"]) for s in sinks if s.get("label")] or ["TV (HDMI)"]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

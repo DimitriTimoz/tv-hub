@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/DimitriTimoz/tv-hub/main/config.schema.json",
+  "title": "TV Hub Configuration",
+  "description": "Configuration schema for TV Hub (YAML or TOML). Every module other than app and jellyfin is optional.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "app": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "default": "TV Hub" },
+        "language": { "type": "string", "enum": ["en", "fr"], "default": "en" },
+        "keyboard_layout": { "type": "string", "enum": ["qwerty", "azerty"], "default": "qwerty" },
+        "audio_hdmi_label": { "type": "string", "default": "TV (HDMI)" },
+        "display_output": { "type": "string", "default": "HDMI-A-1" }
+      }
+    },
+    "jellyfin": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "url": { "type": "string", "format": "uri" },
+        "username": { "type": "string" },
+        "password": { "type": "string" },
+        "api_key": { "type": "string" },
+        "user_id": { "type": "string" },
+        "device_name": { "type": "string" },
+        "device_id": { "type": "string" }
+      }
+    },
+    "iptv": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "preset": { "type": "string", "enum": ["international", "fr"], "default": "international" },
+        "m3u_url": { "type": "string", "format": "uri" },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "url"],
+            "properties": {
+              "name": { "type": "string" },
+              "url": { "type": "string", "format": "uri" },
+              "logo": { "type": "string" },
+              "group": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "youtube": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "query"],
+            "properties": {
+              "name": { "type": "string" },
+              "query": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "seerr": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "url": { "type": "string", "format": "uri" },
+        "api_key": { "type": "string" }
+      }
+    },
+    "music": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "radios": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "url"],
+            "properties": {
+              "name": { "type": "string" },
+              "url": { "type": "string", "format": "uri" },
+              "logo": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "music_assistant": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "url": { "type": "string", "format": "uri" },
+        "token": { "type": "string" }
+      }
+    },
+    "immich": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "url": { "type": "string", "format": "uri" },
+        "api_key": { "type": "string" },
+        "kiosk_enabled": { "type": "boolean", "default": false }
+      }
+    },
+    "gaming": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "description": { "type": "string" },
+        "stream_url": { "type": "string", "format": "uri" },
+        "api_url": { "type": "string", "format": "uri" },
+        "ssh_host": { "type": "string" },
+        "ssh_user": { "type": "string" },
+        "ssh_key_path": { "type": "string" }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "type": { "type": "string", "enum": ["frigate", "snapshot", "mjpeg"], "default": "frigate" },
+        "title": { "type": "string" },
+        "url": { "type": "string", "format": "uri" },
+        "snapshot_url": { "type": "string", "format": "uri" },
+        "privacy_entity": { "type": "string" },
+        "sensors": { "type": "object" }
+      }
+    },
+    "ollama": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "url": { "type": "string", "format": "uri" },
+        "model": { "type": "string", "default": "qwen3.5:2b" }
+      }
+    },
+    "screensaver": {
+      "type": "object",
+      "properties": {
+        "fireplace_video_url": { "type": "string", "format": "uri" }
+      }
+    },
+    "home_assistant": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "url": { "type": "string", "format": "uri" },
+        "token": { "type": "string" },
+        "blocked_entities": { "type": "array", "items": { "type": "string" } },
+        "ambilight_entity": { "type": "string" },
+        "lights": { "type": "array" },
+        "scenes": { "type": "array" },
+        "toggles": { "type": "array" },
+        "scripts": { "type": "array" },
+        "status_cards": { "type": "array" },
+        "modes": { "type": "object" },
+        "climate": { "type": "object" },
+        "briefing": { "type": "object" },
+        "assistant": { "type": "object" }
+      }
+    }
+  }
+}

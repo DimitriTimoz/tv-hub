@@ -1,4 +1,4 @@
-"""System control on NUC: Wayland HDMI DPMS (wlopm), PipeWire/Pulse audio, and AirPlay state."""
+"""System control: Wayland HDMI DPMS (wlopm), PipeWire/Pulse audio, and AirPlay state."""
 
 from __future__ import annotations
 
@@ -9,7 +9,22 @@ import re
 from pathlib import Path
 from typing import Any
 
-AIRPLAY_STATUS_PATH = Path(os.environ.get("TIMOZ_TV_AIRPLAY_STATUS", "/run/user/1053/timoz-tv-airplay.json"))
+from .config import env_path
+
+_RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+AIRPLAY_STATUS_PATH = env_path("AIRPLAY_STATUS", _RUNTIME_DIR / "tv-hub-airplay.json")
+_hdmi_label = "TV (HDMI)"
+_display_output = "HDMI-A-1"
+_airplay_enabled = False
+_airplay_service_name = "TV Hub"
+
+
+def configure_system(hdmi_label: str, display_output: str, airplay_enabled: bool, airplay_service_name: str) -> None:
+    global _hdmi_label, _display_output, _airplay_enabled, _airplay_service_name
+    _hdmi_label = hdmi_label
+    _display_output = display_output
+    _airplay_enabled = airplay_enabled
+    _airplay_service_name = airplay_service_name
 
 
 def _wayland_env() -> dict[str, str]:
@@ -33,32 +48,38 @@ def _wayland_env() -> dict[str, str]:
 
 
 async def _run_cmd(args: list[str], timeout: float = 4.0) -> tuple[int, str, str]:
-    proc = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=_wayland_env(),
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_wayland_env(),
+        )
+    except OSError:
+        return 127, "", f"Could not run {args[0]}"
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
+        await proc.wait()
         return 124, "", "timeout"
     return proc.returncode or 0, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace")
 
 
 def read_hdmi_dpms() -> str:
-    """Read kernel DRM DPMS status for HDMI-A-1 without needing Wayland roundtrip."""
-    p = Path("/sys/class/drm/card0-HDMI-A-1/dpms")
-    if p.exists():
-        return p.read_text(encoding="utf-8", errors="ignore").strip()
+    """Read the selected output's kernel DRM DPMS status."""
+    for connector in sorted(Path("/sys/class/drm").glob("card*-*")):
+        if connector.name.partition("-")[2] == _display_output:
+            path = connector / "dpms"
+            if path.exists():
+                return path.read_text(encoding="utf-8", errors="ignore").strip()
     return "Unknown"
 
 
 async def set_hdmi_power(on: bool) -> dict[str, Any]:
-    """Turn HDMI-A-1 display power On or Off via wlopm."""
+    """Turn the selected display power on or off via wlopm."""
     flag = "--on" if on else "--off"
-    rc, out, err = await _run_cmd(["wlopm", flag, "HDMI-A-1"])
+    rc, out, err = await _run_cmd(["wlopm", flag, _display_output])
     if rc != 0:
         # Fallback: target all outputs if connector name differs
         rc, out, err = await _run_cmd(["wlopm", flag, "*"])
@@ -70,12 +91,11 @@ async def set_hdmi_power(on: bool) -> dict[str, Any]:
 def _friendly_sink_label(name: str, desc: str) -> str:
     low = f"{name} {desc}".lower()
     if "hdmi" in low:
-        return "TV Toshiba (HDMI)"
+        return _hdmi_label
     if "bluez" in low:
-        clean = desc.strip() or "Enceinte Bluetooth"
-        return f"Bluetooth · {clean}"
+        return desc.strip() if desc.strip() and desc != name else "Bluetooth Speaker"
     if "analog" in low:
-        return "Sortie Jack NUC"
+        return "Analog Audio"
     return desc or name
 
 
@@ -121,7 +141,7 @@ async def get_audio_status() -> dict[str, Any]:
         "default_sink": default_sink,
         "volume": active["volume"] if active else 60,
         "muted": active["muted"] if active else False,
-        "active_label": active["label"] if active else "TV Toshiba (HDMI)",
+        "active_label": active["label"] if active else _hdmi_label,
         "sinks": sinks,
     }
 
@@ -148,7 +168,7 @@ async def set_mute(muted: bool | None = None) -> dict[str, Any]:
 async def set_default_sink(sink_target: str) -> dict[str, Any]:
     st = await get_audio_status()
     chosen = None
-    if sink_target in ("auto", "TV Toshiba (HDMI)"):
+    if sink_target in ("auto", _hdmi_label):
         chosen = next((s["name"] for s in st["sinks"] if s["is_hdmi"]), None)
     if not chosen:
         for s in st["sinks"]:
@@ -183,14 +203,14 @@ async def select_best_hdmi_sink_on_boot() -> dict[str, Any]:
 def get_airplay_status() -> dict[str, Any]:
     """Read AirPlay (uxplay) runtime status."""
     status: dict[str, Any] = {
-        "service_name": "Timoz TV",
+        "service_name": _airplay_service_name,
         "ready": False,
         "connected": False,
         "client_name": "",
         "mode": "idle",
     }
     try:
-        if AIRPLAY_STATUS_PATH.exists():
+        if _airplay_enabled and AIRPLAY_STATUS_PATH.exists():
             data = json.loads(AIRPLAY_STATUS_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 status.update(data)

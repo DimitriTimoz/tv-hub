@@ -1,7 +1,8 @@
-"""Unit tests for Timoz TV FastAPI backend, safety guardrails, IPTV, and SponsorBlock."""
+"""Unit tests for TV Hub FastAPI backend, safety guardrails, IPTV, and SponsorBlock."""
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -13,29 +14,49 @@ import httpx
 from fastapi.testclient import TestClient
 
 # Point backend config paths to an isolated temp directory for tests
-_TMP = tempfile.mkdtemp(prefix="timoz-tv-test-")
-os.environ["TIMOZ_TV_BASE_DIR"] = _TMP
-os.environ["TIMOZ_TV_SECRETS_PATH"] = str(Path(_TMP) / "secrets.json")
-os.environ["TIMOZ_TV_STATE_PATH"] = str(Path(_TMP) / "state.json")
-os.environ["TIMOZ_TV_CACHE_DIR"] = str(Path(_TMP) / "cache")
-os.environ["TIMOZ_TV_AIRPLAY_STATUS"] = str(Path(_TMP) / "airplay.json")
-os.environ["TIMOZ_TV_WINDOW_CMD"] = str(Path(_TMP) / "window.cmd")
+_TMP = tempfile.TemporaryDirectory(prefix="tv-hub-test-")
+os.environ["TV_HUB_BASE_DIR"] = _TMP.name
+os.environ["TIMOZ_TV_SECRETS_PATH"] = str(Path(_TMP.name) / "secrets.json")
+os.environ["TIMOZ_TV_STATE_PATH"] = str(Path(_TMP.name) / "state.json")
+os.environ["TIMOZ_TV_CACHE_DIR"] = str(Path(_TMP.name) / "cache")
+os.environ["TIMOZ_TV_AIRPLAY_STATUS"] = str(Path(_TMP.name) / "airplay.json")
+os.environ["TIMOZ_TV_WINDOW_CMD"] = str(Path(_TMP.name) / "window.cmd")
 os.environ["TIMOZ_TV_WEB_DIR"] = str(Path(__file__).resolve().parent.parent / "web")
 
-from app.config import contains_blocked_entity, save_state  # noqa: E402
-from app.iptv_client import CURATED_CHANNELS, rewrite_playlist, validate_iptv_request  # noqa: E402
+from app.config import (  # noqa: E402
+    CONFIG_PATH, SECRETS_PATH, STATE_PATH, contains_blocked_entity, get_public_config, load_app_config, load_secrets, save_state, validate_config,
+)
+from app.iptv_client import FRENCH_CHANNELS, INTERNATIONAL_CHANNELS, IPTVClient, rewrite_playlist, validate_iptv_request  # noqa: E402
 from app.server import app  # noqa: E402
 from app.youtube_client import sign_youtube_url, validate_youtube_media_request  # noqa: E402
 
 
-class TimozTvTests(unittest.TestCase):
+class BackendTestCase(unittest.TestCase):
+    yaml_config = ""
+    secrets = {
+        "jellyfin": {
+            "url": "https://jellyfin.example.com",
+            "username": "private-user-value",
+            "password": "private-password-value",
+            "api_key": "private-jellyfin-key",
+        },
+        "bridge_token": "private-bridge-value",
+        "music_assistant": {"token": "private-music-value"},
+    }
+
     def setUp(self) -> None:
+        STATE_PATH.unlink(missing_ok=True)
+        SECRETS_PATH.write_text(json.dumps(self.secrets), encoding="utf-8")
+        CONFIG_PATH.write_text(self.yaml_config, encoding="utf-8")
+        self.addCleanup(SECRETS_PATH.unlink, missing_ok=True)
+        self.addCleanup(CONFIG_PATH.unlink, missing_ok=True)
+        self.addCleanup(STATE_PATH.unlink, missing_ok=True)
         self._p1 = patch("app.server.select_best_hdmi_sink_on_boot", new=AsyncMock(return_value={}))
         self._p2 = patch("app.server.get_audio_status", new=AsyncMock(return_value={
             "default_sink": "hdmi",
             "volume": 60,
             "muted": False,
-            "active_label": "TV Toshiba (HDMI)",
+            "active_label": "TV (HDMI)",
             "sinks": [],
         }))
         self._p1.start()
@@ -48,6 +69,8 @@ class TimozTvTests(unittest.TestCase):
         self._p1.stop()
         self._p2.stop()
 
+
+class TVHubTests(BackendTestCase):
     def test_health_and_state(self) -> None:
         r = self.client.get("/api/health")
         self.assertEqual(r.status_code, 200)
@@ -61,29 +84,54 @@ class TimozTvTests(unittest.TestCase):
     def test_web_interfaces_served(self) -> None:
         tv = self.client.get("/tv")
         self.assertEqual(tv.status_code, 200)
-        self.assertIn("Timoz", tv.text)
+        self.assertIn("<title>", tv.text)
 
         rem = self.client.get("/remote")
         self.assertEqual(rem.status_code, 200)
-        self.assertIn("Télécommande", rem.text)
+        self.assertIn("<title>", rem.text)
 
-    def test_switch_lit_is_strictly_blocked(self) -> None:
-        self.assertEqual(contains_blocked_entity({"entity_id": "switch.lit"}), "switch.lit")
-        self.assertEqual(contains_blocked_entity({"entity_id": ["light.lampe", "switch.lit"]}), "switch.lit")
-        self.assertIsNone(contains_blocked_entity({"entity_id": "light.lampe"}))
-
-        resp = self.client.post(
-            "/api/ha/service",
-            json={"domain": "switch", "service": "turn_off", "service_data": {"entity_id": "switch.lit"}},
-        )
-        self.assertEqual(resp.status_code, 403)
+    def test_config_exposes_only_public_settings_and_gates_unavailable_modules(self) -> None:
+        response = self.client.get("/api/config")
+        self.assertEqual(response.status_code, 200)
+        config = response.json()
+        self.assertEqual(set(config), {"app", "modules", "cinema", "youtube", "gaming", "camera", "airplay", "screensaver", "music", "home_assistant"})
+        self.assertEqual(config["app"], {
+            "name": "TV Hub", "language": "en", "keyboard_layout": "qwerty", "audio_hdmi_label": "TV (HDMI)",
+        })
+        self.assertEqual(config["modules"], {
+            "jellyfin": True, "iptv": True, "youtube": True, "seerr": False, "music": True,
+            "music_assistant": False, "photos": False, "immich_kiosk": False, "gaming": False,
+            "camera": False, "airplay": False, "home_assistant": True, "ai_recommender": False, "ai_assistant": False,
+        })
+        self.assertEqual(config["home_assistant"]["blocked_entities"], [])
+        for private in ("password", "token", "api_key", "private-"):
+            self.assertNotIn(private, response.text)
+        for route in (
+            "/api/camera/snapshot", "/api/camera/stream", "/api/frigate/snapshot", "/api/frigate/stream",
+            "/api/gaming/status", "/api/kyber/status", "/api/immich/albums", "/api/seerr/status",
+        ):
+            with self.subTest(route=route):
+                self.assertEqual(self.client.get(route).status_code, 503)
+        self.assertEqual(self.client.post("/api/ha/ask", json={"text": "Test"}).status_code, 503)
+        self.assertEqual(self.client.get("/api/state").json()["screensaver_modes"], [
+            "Cinema Posters", "Ambient Clock", "Fireplace",
+        ])
 
     def test_iptv_channels_and_signed_proxy_validation(self) -> None:
-        res = self.client.get("/api/iptv/channels")
-        self.assertEqual(res.status_code, 200)
-        channels = res.json()["channels"]
-        self.assertEqual(len(channels), 20)
-        self.assertEqual(next(c["short"] for c in channels if c["id"] == "france2"), "F2")
+        response = self.client.get("/api/iptv/channels")
+        self.assertEqual(response.status_code, 200)
+        channels = response.json()["channels"]
+        self.assertEqual([channel["id"] for channel in channels], [channel["id"] for channel in INTERNATIONAL_CHANNELS])
+        self.assertEqual(channels[0]["name"], "France 24 English")
+
+        french = IPTVClient("test", preset="fr")
+        try:
+            french_channels = french.list_channels()
+        finally:
+            self.client.portal.call(french.close)
+        self.assertEqual(len(french_channels), 20)
+        self.assertEqual([channel["id"] for channel in french_channels], [channel["id"] for channel in FRENCH_CHANNELS])
+        self.assertEqual(next(channel["short"] for channel in french_channels if channel["id"] == "france2"), "F2")
 
         bad_proxy = self.client.get("/api/iptv/proxy?url=https://example.com/a.m3u8&sig=invalid")
         self.assertEqual(bad_proxy.status_code, 403)
@@ -96,16 +144,16 @@ class TimozTvTests(unittest.TestCase):
             response = self.client.get("/api/iptv/health")
             self.assertEqual(response.status_code, 200)
             channels = response.json()["channels"]
-            self.assertEqual(len(channels), 20)
-            self.assertEqual(channels[0], {"id": "tf1", "online": True, "latency_ms": 15})
+            self.assertEqual(len(channels), len(INTERNATIONAL_CHANNELS))
+            self.assertEqual(channels[0], {"id": "france24", "online": True, "latency_ms": 15})
             self.assertEqual(self.client.get("/api/iptv/health").json(), response.json())
-            self.assertEqual(probe.await_count, 20)
+            self.assertEqual(probe.await_count, len(INTERNATIONAL_CHANNELS))
             self.client.get("/api/iptv/health", params={"force": "true"})
-            self.assertEqual(probe.await_count, 40)
+            self.assertEqual(probe.await_count, 2 * len(INTERNATIONAL_CHANNELS))
 
     def test_iptv_channel_uses_mirror_and_rewrites_playlist_after_redirect(self) -> None:
-        france24 = next(channel for channel in CURATED_CHANNELS if channel["id"] == "france24")
-        primary, mirror = france24["urls"]
+        channel = next(channel for channel in INTERNATIONAL_CHANNELS if channel["id"] == "dw")
+        primary, mirror = channel["urls"]
         playlist = (
             '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="keys/live.key"\n'
             '#EXT-X-MEDIA:TYPE=AUDIO,URI="audio/index.m3u8"\n'
@@ -122,9 +170,13 @@ class TimozTvTests(unittest.TestCase):
                 return httpx.Response(302, headers={"Location": "https://cdn.example.com/live/index.m3u8"})
             return httpx.Response(200, text=playlist)
 
-        async_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream), follow_redirects=True)
+        async_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(upstream),
+            follow_redirects=True,
+            event_hooks={"request": [validate_iptv_request]},
+        )
         with patch.object(app.state.iptv, "_http", async_client):
-            response = self.client.get("/api/iptv/channel/france24.m3u8")
+            response = self.client.get("/api/iptv/channel/dw.m3u8")
         self.client.portal.call(async_client.aclose)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
@@ -135,6 +187,55 @@ class TimozTvTests(unittest.TestCase):
             f"https://cdn.example.com/live/{path}"
             for path in ("keys/live.key", "audio/index.m3u8", "init.mp4", "segment.m4s")
         ])
+
+    def test_external_m3u_uses_final_url_and_filters_channels(self) -> None:
+        source = "https://playlist.example.com/guide.m3u"
+        with self.assertRaisesRegex(ValueError, "Invalid IPTV playlist origin"):
+            IPTVClient("test", m3u_url="http://127.0.0.1/guide.m3u")
+
+        async def load_playlist():
+            client = IPTVClient("test", m3u_url=source, blocked_suffixes=["example.net"])
+            await client.close()
+
+            def upstream(request: httpx.Request) -> httpx.Response:
+                if str(request.url) == source:
+                    return httpx.Response(302, headers={"Location": "https://cdn.example.com/channels/guide.m3u"})
+                return httpx.Response(200, text=(
+                    '#EXTM3U\n#EXTINF:-1 tvg-id="news" group-title="News",Example News\n'
+                    "live.m3u8\n#EXTINF:-1,Blocked\nhttps://media.example.net/blocked.m3u8\n"
+                ))
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(upstream), follow_redirects=True,
+                event_hooks={"request": [validate_iptv_request]},
+            ) as http:
+                client._http = http
+                await client.load_m3u_channels()
+                self.assertEqual([channel["id"] for channel in client.list_channels()], ["news"])
+                self.assertEqual(client.get_channel("news")["urls"], ["https://cdn.example.com/channels/live.m3u8"])
+                self.assertFalse(client.verify_signed(
+                    "https://media.example.net/blocked.m3u8", client._sign("https://media.example.net/blocked.m3u8"),
+                ))
+
+        self.client.portal.call(load_playlist)
+
+    def test_iptv_request_validation_runs_before_redirect_target_is_fetched(self) -> None:
+        visited = []
+
+        def upstream(request: httpx.Request) -> httpx.Response:
+            visited.append(str(request.url))
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1/playlist.m3u8"})
+
+        async def check_redirect():
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(upstream), follow_redirects=True,
+                event_hooks={"request": [validate_iptv_request]},
+            ) as http:
+                with self.assertRaisesRegex(ValueError, "Invalid IPTV origin"):
+                    await http.get("https://cdn.example.com/live.m3u8")
+
+        self.client.portal.call(check_redirect)
+        self.assertEqual(visited, ["https://cdn.example.com/live.m3u8"])
 
     def test_iptv_binary_proxy_only_reads_one_chunk_before_streaming(self) -> None:
         class Segment(httpx.AsyncByteStream):
@@ -170,22 +271,22 @@ class TimozTvTests(unittest.TestCase):
             self.client.portal.call(open_and_close)
 
     def test_youtube_feed(self) -> None:
-        videos = [{"id": "dQw4w9WgXcQ", "title": "Exemple"}]
+        videos = [{"id": "dQw4w9WgXcQ", "title": "Example"}]
         with patch("app.server.get_youtube_feed", new=AsyncMock(return_value=videos)) as feed:
             response = self.client.get("/api/youtube/feed", params={"category": "tech", "limit": 4})
-            feed.assert_awaited_once_with("tech", 4)
+            feed.assert_awaited_once_with("tech", 4, app.state.youtube_categories)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["category"], "tech")
         self.assertEqual(response.json()["items"], videos)
         self.assertEqual(len(response.json()["categories"]), 7)
-        self.assertEqual(self.client.get("/api/youtube/feed?category=inconnue").status_code, 400)
+        self.assertEqual(self.client.get("/api/youtube/feed?category=unknown").status_code, 400)
 
     def test_youtube_resolution_with_dash_and_history(self) -> None:
         save_state({"youtube_history": []})
         video_url = "https://video.googlevideo.com/videoplayback?itag=137"
         audio_url = "https://audio.googlevideo.com/videoplayback?itag=140"
         metadata = {
-            "title": "Exemple", "duration": 120, "channel": "Chaîne",
+            "title": "Example", "duration": 120, "channel": "Channel",
             "requested_formats": [
                 {"url": video_url, "vcodec": "avc1", "acodec": "none", "protocol": "https"},
                 {"url": audio_url, "vcodec": "none", "acodec": "mp4a", "protocol": "https"},
@@ -314,7 +415,7 @@ class TimozTvTests(unittest.TestCase):
 
     def test_remote_catalog(self) -> None:
         resume = [{"id": "jellyfin-id", "name": "Film"}]
-        trending = [{"id": "dQw4w9WgXcQ", "title": "Exemple"}]
+        trending = [{"id": "dQw4w9WgXcQ", "title": "Example"}]
         with patch.object(app.state.jellyfin, "get_library", new=AsyncMock(return_value={"items": resume})) as library, patch(
             "app.server.get_youtube_feed", new=AsyncMock(return_value=trending)
         ):
@@ -324,7 +425,7 @@ class TimozTvTests(unittest.TestCase):
         catalog = response.json()
         self.assertEqual(catalog["resume"], resume)
         self.assertEqual(catalog["youtube_trending"], trending)
-        self.assertEqual(len(catalog["channels"]), 20)
+        self.assertEqual(len(catalog["channels"]), len(INTERNATIONAL_CHANNELS))
         self.assertTrue(catalog["radios"])
 
     def test_play_iptv_and_channel_up_wake_tv_and_dispatch(self) -> None:
@@ -355,7 +456,8 @@ class TimozTvTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         data = r.json()
         self.assertTrue(data["ambilight_hue"])
-        self.assertEqual(data["screensaver_mode"], "Horloge Ambiante")
+        self.assertEqual(data["screensaver_mode"], "Ambient Clock")
+        self.assertEqual(json.loads(STATE_PATH.read_text())["screensaver_mode"], "Ambient Clock")
 
     def test_iptv_proxy_blocks_ssrf_targets_and_missing_sig(self) -> None:
         unsafe = [
@@ -375,6 +477,183 @@ class TimozTvTests(unittest.TestCase):
 
         missing_sig = self.client.get("/api/iptv/proxy?url=https://cdn.example.com/a.ts")
         self.assertEqual(missing_sig.status_code, 403)
+
+
+class ConfiguredTVHubTests(BackendTestCase):
+    yaml_config = """
+language: fr
+app:
+  name: Lab TV
+  audio_hdmi_label: Projector
+  display_output: DP-1
+jellyfin:
+  url: https://media.example.com
+  device_name: Lab TV
+  device_id: lab-01
+cinema:
+  seerr_url: https://seerr.example.com?api_key=private-url-key
+seerr:
+  url: https://seerr.example.com
+  api_key: private-seerr-value
+music_assistant:
+  url: http://music.example.com:8095
+music:
+  radios:
+    - name: Example Radio
+      url: https://radio.example.com/live.mp3
+immich:
+  url: https://photos.example.com
+  api_key: private-photo-value
+  kiosk_enabled: true
+camera:
+  enabled: true
+  type: snapshot
+  snapshot_url: http://camera.example.com/image.jpg
+  title: Garden
+  privacy_entity: input_boolean.camera_privacy
+  sensors:
+    person_count: sensor.people
+gaming:
+  enabled: true
+  stream_url: https://stream.example.com
+  cards:
+    - title: Play
+      token: private-card-value
+airplay:
+  enabled: true
+  service_name: Lab AirPlay
+ollama:
+  url: http://ollama.example.com:11434
+  model: example-model
+  owner_name: Example Owner
+home_assistant:
+  bridge_token: private-yaml-bridge
+  blocked_entities: [switch.test_plug]
+  modes:
+    entity_id: input_select.mode
+    options: [Home]
+  assistant:
+    conversation_agent: conversation.test
+    quick_prompts: [Turn on the light]
+youtube:
+  categories:
+    - name: Sciences
+      query: documentaire scientifique français
+iptv:
+  preset: fr
+"""
+
+    def test_yaml_config_merge_and_blocked_ha_entities(self) -> None:
+        cfg = load_secrets()
+        self.assertEqual(cfg["jellyfin"]["api_key"], self.secrets["jellyfin"]["api_key"])
+        self.assertEqual(cfg["jellyfin"]["url"], "https://media.example.com")
+        self.assertEqual(SECRETS_PATH.read_text(encoding="utf-8"), json.dumps(self.secrets))
+        self.assertEqual(app.state.hub.bridge_token, "private-yaml-bridge")
+        response = self.client.get("/api/config")
+        public = response.json()
+        self.assertEqual(public["app"], {
+            "name": "Lab TV", "language": "fr", "keyboard_layout": "azerty", "audio_hdmi_label": "Projector",
+        })
+        self.assertTrue(all(public["modules"].values()))
+        self.assertEqual(public["cinema"]["seerr_url"], "https://seerr.example.com")
+        self.assertEqual(public["gaming"]["cards"], [{"title": "Play"}])
+        self.assertFalse(public["gaming"]["has_container_control"])
+        self.assertEqual(public["camera"]["sensors"]["person_count"], "sensor.people")
+        self.assertEqual(public["home_assistant"]["modes"]["options"], ["Home"])
+        self.assertEqual(public["youtube"]["categories"], [{"id": "sciences", "label": "Sciences"}])
+        self.assertNotIn("private-", response.text)
+        self.assertNotIn("conversation.test", response.text)
+
+        self.assertEqual(contains_blocked_entity({"entity_id": ["light.test", " SWITCH.TEST_PLUG "]}), "switch.test_plug")
+        self.assertIsNone(contains_blocked_entity({"entity_id": "light.test"}, ["switch.test_plug"]))
+        denied = self.client.post("/api/ha/service", json={
+            "domain": "switch", "service": "turn_off", "service_data": {"entity_id": "switch.test_plug"},
+        })
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn("Protected entity", denied.json()["detail"])
+        self.client.portal.call(app.state.hub.update_ha_entities, {
+            "switch.test_plug": {"state": "on"},
+            "light.test": {"state": "off"},
+        })
+        self.assertEqual(app.state.hub.get_public_ha_entities(), {"light.test": {"state": "off"}})
+        self.assertEqual(self.client.get("/api/ha/state").json()["entities"], {"light.test": {"state": "off"}})
+
+        rpc = AsyncMock(return_value={"response": {"speech": {"plain": {"speech": "Bonsoir"}}}})
+        with patch.object(app.state.hub, "call_ha_service", rpc):
+            self.assertEqual(self.client.post("/api/ha/ask", json={"text": "Salut"}).json()["reply"], "Bonsoir")
+        rpc.assert_awaited_once_with(
+            "conversation", "process", {"agent_id": "conversation.test", "language": "fr", "text": "Salut"},
+            return_response=True,
+        )
+        self.assertEqual(len(self.client.get("/api/iptv/channels").json()["channels"]), 20)
+        with patch.object(app.state.music, "_ma_cmd", AsyncMock(return_value=[])):
+            music = self.client.get("/api/music/overview").json()
+        self.assertEqual(music["radios"][0]["stream_url"], "https://radio.example.com/live.mp3")
+        mode = self.client.post("/api/tv/settings", json={"screensaver_mode": "Souvenirs Immich"})
+        self.assertEqual(mode.json()["screensaver_mode"], "Immich Memories")
+
+    def test_jellyfin_api_key_uses_existing_user_without_password_login(self) -> None:
+        visited = []
+
+        def upstream(request: httpx.Request) -> httpx.Response:
+            visited.append(request.url.path)
+            self.assertIn('Token="private-jellyfin-key"', request.headers["authorization"])
+            self.assertIn('DeviceId="lab-01"', request.headers["authorization"])
+            if request.url.path == "/Users":
+                return httpx.Response(200, json=[{"Id": "user-1", "Name": "private-user-value"}])
+            return httpx.Response(200, json={"Items": [{"Name": "Drama"}]})
+
+        async def library_genres():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+                with patch.object(app.state.jellyfin, "_http", client):
+                    return await app.state.jellyfin.get_genres()
+
+        self.assertEqual(self.client.portal.call(library_genres), ["Drama"])
+        self.assertEqual(visited, ["/Users", "/Genres"])
+
+    def test_snapshot_alias_privacy_and_stream_only_gaming(self) -> None:
+        get = AsyncMock(return_value=httpx.Response(
+            200, content=b"snapshot", headers={"content-type": "image/jpeg"},
+            request=httpx.Request("GET", "http://camera.example.com/image.jpg"),
+        ))
+        with patch.object(app.state.camera_http, "get", get):
+            for route in ("/api/camera/snapshot", "/api/frigate/snapshot"):
+                response = self.client.get(route)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content, b"snapshot")
+            get.assert_has_awaits([call("http://camera.example.com/image.jpg")] * 2)
+            self.client.portal.call(app.state.hub.update_ha_entities, {"input_boolean.camera_privacy": {"state": "on"}})
+            for route in ("/api/camera/snapshot", "/api/frigate/stream"):
+                self.assertEqual(self.client.get(route).status_code, 403)
+            self.assertEqual(get.await_count, 2)
+        with patch.object(app.state.kyber, "send_window_command", return_value=True) as window:
+            response = self.client.post("/api/gaming/start")
+        window.assert_called_once_with("OPEN_KYBER https://stream.example.com")
+        self.assertTrue(response.json()["running"])
+        self.assertTrue(response.json()["api_ready"])
+        self.assertFalse(response.json()["has_container_control"])
+
+    def test_toml_config_validation_and_schema_endpoint(self) -> None:
+        schema = self.client.get("/api/config/schema")
+        self.assertEqual(schema.status_code, 200)
+        self.assertIn("properties", schema.json())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            toml_path = Path(tmp) / "custom.toml"
+            toml_path.write_text(
+                '[app]\nname = "Studio TV"\nlanguage = "fr"\n[iptv]\npreset = "fr"\n[screensaver]\nfireplace_video_url = "https://cdn.example.com/fire.mp4"\n',
+                encoding="utf-8",
+            )
+            loaded = load_app_config(toml_path)
+        self.assertEqual(loaded["app"]["name"], "Studio TV")
+        self.assertEqual(loaded["app"]["language"], "fr")
+        self.assertTrue(validate_config(loaded)["valid"])
+        pub = get_public_config(loaded)
+        self.assertEqual(pub["screensaver"]["fireplace_video_url"], "https://cdn.example.com/fire.mp4")
+
+        bad = validate_config({"app": {"language": "de"}, "jellyfin": {"url": "ftp://invalid"}})
+        self.assertFalse(bad["valid"])
+        self.assertGreaterEqual(len(bad["errors"]), 2)
 
 
 if __name__ == "__main__":

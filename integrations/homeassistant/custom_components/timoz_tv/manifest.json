@@ -1,9 +1,8 @@
 {
   "domain": "timoz_tv",
-  "name": "Timoz TV",
-  "codeowners": ["@DimitriTimoz"],
+  "name": "TV Hub",
   "config_flow": true,
-  "documentation": "https://github.com/DimitriTimoz",
+  "documentation": "https://github.com/your-username/tv-hub",
   "iot_class": "local_push",
   "version": "2.0.0"
 }

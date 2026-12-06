@@ -1,0 +1,195 @@
+# =============================================================================
+# TV Hub - example configuration
+# =============================================================================
+# Copy this file to `config.yaml` (next to docker-compose.yml) and edit it:
+#
+#   cp config.example.yaml config.yaml
+#
+# Only the sections you enable are used. Everything except the "app" and
+# "jellyfin" sections below is optional and can stay commented out.
+# All URLs, usernames and tokens shown here are placeholders - replace them
+# with your own values. Never commit your real `config.yaml` (it is
+# git-ignored).
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Minimal quick start (Jellyfin only)
+# -----------------------------------------------------------------------------
+# This is the only required section. With it you get the full cinema
+# experience: library browsing, resume playback, audio/subtitle tracks,
+# trickplay thumbnails and local AI recommendations.
+app:
+  name: "TV Hub"
+  language: "en"           # UI language: "en" or "fr"
+  keyboard_layout: "qwerty" # On-screen keyboard layout: "qwerty" or "azerty"
+  audio_hdmi_label: "TV (HDMI)"   # Label of the HDMI audio output shown in the UI
+  display_output: "HDMI-A-1"      # DRM/Wayland output used by the kiosk scripts
+
+jellyfin:
+  enabled: true
+  url: "https://jellyfin.example.com"
+  username: "tv-user"
+  password: "change-me"    # ...or use an API key instead of username/password:
+  # api_key: ""
+  device_name: "Living Room TV"   # Name reported to Jellyfin for this device
+  device_id: "tv-hub-01"          # Stable unique device id reported to Jellyfin
+
+# -----------------------------------------------------------------------------
+# IPTV (live TV)
+# -----------------------------------------------------------------------------
+# Adaptive HLS live TV. Use a built-in preset or your own M3U playlist.
+# iptv:
+#   enabled: true
+#   preset: "international"   # "international" or "fr" (French public channels)
+#   # m3u_url: "https://example.com/playlist.m3u"  # custom playlist instead of preset
+#   # channels:                 # fully custom channel list (overrides preset/m3u)
+#   #   - name: "Example TV"
+#   #     url: "https://example.com/stream.m3u8"
+#   #     logo: "https://example.com/logo.png"
+#   #     group: "News"
+
+# -----------------------------------------------------------------------------
+# YouTube (with SponsorBlock)
+# -----------------------------------------------------------------------------
+# Ad-free 1080p YouTube playback via yt-dlp with automatic sponsor skipping.
+# youtube:
+#   enabled: true
+#   categories:
+#     - name: "Music"
+#       query: "lofi hip hop radio"
+#     - name: "Tech"
+#       query: "self hosting news"
+
+# -----------------------------------------------------------------------------
+# Seerr (requests & trends for Radarr/Sonarr)
+# -----------------------------------------------------------------------------
+# seerr:
+#   enabled: false
+#   url: "https://seerr.example.com"
+#   api_key: "change-me"
+
+# -----------------------------------------------------------------------------
+# Music (internet radios + lyrics)
+# -----------------------------------------------------------------------------
+# music:
+#   enabled: true
+#   radios:
+#     - name: "Example Radio"
+#       url: "https://stream.example.com/radio.mp3"
+#       logo: "https://example.com/logo.png"
+
+# -----------------------------------------------------------------------------
+# Music Assistant (self-hosted multi-room audio server)
+# -----------------------------------------------------------------------------
+# music_assistant:
+#   enabled: false
+#   url: "http://music-assistant.local:8095"
+#   token: "change-me"        # Long-lived access token from Music Assistant
+
+# -----------------------------------------------------------------------------
+# Immich (photos & dedicated kiosk/photo-frame mode)
+# -----------------------------------------------------------------------------
+# immich:
+#   enabled: false
+#   url: "https://photos.example.com"
+#   api_key: "change-me"
+#   kiosk_enabled: false      # Also expose the Immich Kiosk companion container
+
+# -----------------------------------------------------------------------------
+# Gaming (remote game streaming host)
+# -----------------------------------------------------------------------------
+# Start/stop a gaming container on a remote host and stream it fullscreen
+# on the TV (1080p60) over HTTPS.
+# gaming:
+#   enabled: false
+#   title: "Game Streaming"
+#   subtitle: "Wake & stream your gaming PC"
+#   description: "Start the remote gaming rig and stream it to this TV."
+#   stream_url: "https://gaming-pc.local:8080"   # Moonlight/Sunshine web UI
+#   api_url: "https://gaming-pc.local:8081"       # Wake/stop API
+#   ssh_host: "gaming-pc.local"
+#   ssh_user: "gamer"
+#   ssh_key_path: "/data/ssh/id_ed25519"         # Key used for wake-on-LAN / stop
+#   cards:
+#     - title: "Start & Play"
+#       subtitle: "Wake the PC and stream"
+#       icon: "mdi:play"
+#       action: "start"
+
+# -----------------------------------------------------------------------------
+# Camera (live view + automatic PiP on alerts)
+# -----------------------------------------------------------------------------
+# Two backends are supported:
+#   type: "frigate"  - live view from a Frigate NVR instance
+#   type: "snapshot" - static JPEG snapshot refreshed periodically
+# camera:
+#   enabled: false
+#   type: "frigate"            # "frigate" or "snapshot"
+#   url: "http://frigate.local:5000"
+#   camera_name: "living_room"
+#   snapshot_url: "http://camera.local/snapshot.jpg"   # for type: "snapshot"
+#   privacy_entity: ""        # optional HA binary_sensor that disables the live view
+#   sensors:
+#     person_count: "sensor.living_room_person_count"       # Frigate sensors synced to the TV
+#     last_face: "sensor.living_room_last_face"
+#     description: "sensor.living_room_description"
+#     description_attr: "event_id"
+#     acoustic: "sensor.living_room_acoustic_event"
+
+# -----------------------------------------------------------------------------
+# AirPlay (audio & screen mirroring receivers)
+# -----------------------------------------------------------------------------
+# airplay:
+#   enabled: false
+#   service_name: "TV Hub"    # Name advertised on the network (Bonjour/mDNS)
+
+# -----------------------------------------------------------------------------
+# Ollama (local AI assistant & recommendations)
+# -----------------------------------------------------------------------------
+# ollama:
+#   enabled: false
+#   url: "http://ollama.local:11434"
+#   model: "qwen3.5:2b"
+#   owner_name: ""            # Name used when the assistant introduces itself
+
+# -----------------------------------------------------------------------------
+# Home Assistant (real-time bridge)
+# -----------------------------------------------------------------------------
+# Bidirectional WebSocket bridge (`/ws/ha-bridge`): live entity sync to the
+# TV, TV state back to HA, and remote service calls. The custom component in
+# `integrations/homeassistant/custom_components/timoz_tv` connects to it.
+# The bridge token and the list of protected entities are read from
+# `.timoz_tv_bridge.json` in your Home Assistant `config/` directory:
+#
+#   {
+#     "bridge_token": "change-me",
+#     "ws_url": "ws://tv-hub.local:8099/ws/ha-bridge",
+#     "http_url": "http://tv-hub.local:8099",
+#     "blocked_entities": ["switch.server_plug", ...]
+#   }
+#
+# home_assistant:
+#   enabled: true
+#   bridge_token: "change-me"          # must match .timoz_tv_bridge.json
+#   blocked_entities: []               # entities the TV is never allowed to see/control
+#   ambilight_entity: ""                # e.g. light.ambient_strip for dynamic Ambilight
+#   modes: []                          # input_select helpers exposed as quick modes
+#   lights: []                         # lights shown on the Home dashboard card
+#   scenes: []                         # scenes exposed as one-tap buttons
+#   climate: []                        # climate entities shown on the Home dashboard
+#   toggles: []                        # input_boolean/input_switch toggles
+#   scripts: []                        # scripts runnable from the TV remote
+#   status_cards:                      # arbitrary entities shown as status cards
+#     - entity: "sensor.living_room_temperature"
+#       label: "Living room"
+#   briefing:                          # morning briefing card
+#     enabled: true
+#     title: "Good morning"
+#     entities: ["weather.home", "sensor.trash_collection"]
+#   assistant:                         # on-screen AI assistant card
+#     title: "Assistant"
+#     subtitle: "Ask me anything"
+#     conversation_agent: ""           # e.g. "assist_pipeline.xxx" entity id
+#     quick_prompts:
+#       - "Turn off the lights"
+#       - "What's the weather?"

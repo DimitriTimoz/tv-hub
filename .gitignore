@@ -1,7 +1,19 @@
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
-config/config.json
-*.log
+# macOS
 .DS_Store
+**/.DS_Store
+
+# Local configuration and runtime state (never commit real credentials)
+config.yaml
+config.yml
+config.toml
+secrets.json
+state.json
+.env
+
+# Runtime data
+data/
+cache/
+
+# Python
+__pycache__/
+*.pyc

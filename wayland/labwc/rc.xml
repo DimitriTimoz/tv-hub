@@ -1,4 +1,6 @@
 <?xml version="1.0"?>
+<!-- labwc configuration for the TV Hub kiosk session: borderless,
+     gapless, maximized windows (kiosk mode). -->
 <labwc_config>
   <core>
     <decoration>server</decoration>

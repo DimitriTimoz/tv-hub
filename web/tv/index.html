@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="fr" translate="no">
+<html lang="en" translate="no">
 <head>
   <meta charset="UTF-8" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Timoz TV</title>
+  <title>TV Hub</title>
   <link rel="stylesheet" href="/tv/tv.css" />
   <script src="/tv/vendor/hls.min.js"></script>
 </head>
@@ -16,25 +16,26 @@
   <header id="topbar" class="topbar">
     <div class="topbar-brand">
       <span class="brand-dot"></span>
-      <span class="brand-name">Timoz <strong>TV</strong></span>
+      <span id="brand-name" class="brand-name">TV Hub</span>
     </div>
 
-    <nav id="nav-tabs" class="nav-tabs" role="tablist">
-      <button class="nav-tab active" data-focus data-nav-tab="home" data-tab="home">À la une</button>
-      <button class="nav-tab" data-focus data-nav-tab="livetv" data-tab="livetv">TV Direct</button>
-      <button class="nav-tab" data-focus data-nav-tab="cinema" data-tab="cinema">Cinéma</button>
-      <button class="nav-tab" data-focus data-nav-tab="music" data-tab="music">Musique</button>
-      <button class="nav-tab" data-focus data-nav-tab="photos" data-tab="photos">Photos</button>
-      <button class="nav-tab" data-focus data-nav-tab="gaming" data-tab="gaming">Jeux</button>
-      <button class="nav-tab" data-focus data-nav-tab="maison" data-tab="maison">Maison</button>
-      <button class="nav-tab" data-focus data-nav-tab="camera" data-tab="camera">Caméra</button>
-      <button class="nav-tab" data-focus data-nav-tab="youtube" data-tab="youtube">YouTube</button>
+    <nav id="nav-tabs" class="nav-tabs nav-pill" role="tablist" aria-label="TV navigation" data-i18n-aria="navigation">
+      <button class="nav-tab active" data-focus data-nav-tab="home" data-tab="home" data-i18n="nav.home">Home</button>
+      <button class="nav-tab" data-focus data-nav-tab="livetv" data-tab="livetv" data-i18n="nav.livetv">Live TV</button>
+      <button class="nav-tab" data-focus data-nav-tab="cinema" data-tab="cinema" data-i18n="nav.cinema">Cinema</button>
+      <button class="nav-tab" data-focus data-nav-tab="music" data-tab="music" data-i18n="nav.music">Music</button>
+      <button class="nav-tab" data-focus data-nav-tab="photos" data-tab="photos" data-i18n="nav.photos">Photos</button>
+      <button class="nav-tab" data-focus data-nav-tab="gaming" data-tab="gaming" data-i18n="nav.gaming">Gaming</button>
+      <button class="nav-tab" data-focus data-nav-tab="maison" data-tab="maison" data-i18n="nav.maison">Home Control</button>
+      <button class="nav-tab" data-focus data-nav-tab="camera" data-tab="camera" data-i18n="nav.camera">Camera</button>
+      <button class="nav-tab" data-focus data-nav-tab="youtube" data-tab="youtube" data-i18n="nav.youtube">YouTube</button>
+      <button class="nav-tab" data-focus data-nav-tab="airplay" data-tab="airplay" data-i18n="nav.airplay">AirPlay</button>
     </nav>
 
     <div class="topbar-status">
       <div id="status-ha-chip" class="status-pill">
         <span class="pill-dot" id="status-ha-dot"></span>
-        <span id="status-mode-label">Maison</span>
+        <span id="status-mode-label" data-i18n="ha.title">Home Assistant</span>
       </div>
       <div id="status-weather-chip" class="status-pill">
         <span id="status-temp-label">—°</span>
@@ -43,12 +44,8 @@
         <span id="status-audio-label">HDMI · 60%</span>
       </div>
       <div id="status-clock" class="status-clock">--:--</div>
-      <button id="btn-open-cc" class="cc-trigger" data-focus title="Centre de contrôle (C)">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M4 7h16M4 17h16"/>
-          <circle cx="9" cy="7" r="2.5" fill="currentColor"/>
-          <circle cx="15" cy="17" r="2.5" fill="currentColor"/>
-        </svg>
+      <button id="btn-open-cc" class="cc-trigger" data-focus title="Control Center (C)" aria-label="Control Center" data-i18n-title="controlCenterShortcut" data-i18n-aria="controlCenter">
+        <i data-ico="sliders"></i>
       </button>
     </div>
   </header>
@@ -94,8 +91,8 @@
       <div class="mini-audio-sub" id="mini-audio-sub">—</div>
     </div>
     <div class="mini-audio-eq"><span></span><span></span><span></span></div>
-    <button class="glass-btn sm" data-focus id="mini-audio-open">Ouvrir</button>
-    <button class="glass-btn sm" data-focus id="mini-audio-stop">Stop</button>
+    <button class="glass-btn sm" data-focus id="mini-audio-open" data-i18n="open">Open</button>
+    <button class="glass-btn sm" data-focus id="mini-audio-stop" data-i18n="stop">Stop</button>
   </div>
 
   <!-- Item Detail Modal (Apple TV+ style) -->
@@ -108,14 +105,14 @@
     <canvas id="ambilight-canvas" width="16" height="9" class="hidden"></canvas>
 
     <!-- Buffering indicator -->
-    <div id="player-buffering" class="player-buffering hidden"><div class="spinner-ring"></div><span id="player-buffering-label">Chargement du flux…</span></div>
+    <div id="player-buffering" class="player-buffering hidden"><div class="spinner-ring"></div><span id="player-buffering-label" data-i18n="player.buffering">Loading stream…</span></div>
 
     <!-- Playback error card -->
     <div id="player-error-card" class="player-error-card hidden"></div>
 
     <div id="player-osd" class="player-osd">
       <div class="osd-top">
-        <button id="player-back" class="glass-btn" data-focus><i data-ico="arrow-left"></i> Retour</button>
+        <button id="player-back" class="glass-btn" data-focus><i data-ico="arrow-left"></i> <span data-i18n="back">Back</span></button>
         <div class="osd-title-wrap">
           <div id="osd-title" class="osd-title">—</div>
           <div id="osd-subtitle" class="osd-subtitle">—</div>
@@ -141,15 +138,15 @@
 
         <div class="osd-controls">
           <div class="osd-ctrl-group">
-            <button id="osd-rew" class="glass-btn" data-focus>-10s</button>
-            <button id="osd-playpause" class="glass-btn primary" data-focus>Pause</button>
-            <button id="osd-fwd" class="glass-btn" data-focus>+10s</button>
+            <button id="osd-rew" class="glass-btn" data-focus aria-label="Rewind 10 seconds" data-i18n-aria="rewindTen">-10s</button>
+            <button id="osd-playpause" class="glass-btn primary" data-focus data-i18n="pause">Pause</button>
+            <button id="osd-fwd" class="glass-btn" data-focus aria-label="Forward 10 seconds" data-i18n-aria="forwardTen">+10s</button>
           </div>
           <div class="osd-ctrl-group">
-            <button id="osd-zap-btn" class="glass-btn hidden" data-focus><i data-ico="list" class="ico-sm"></i> Chaînes</button>
-            <button id="osd-audio-btn" class="glass-btn" data-focus>Audio</button>
-            <button id="osd-subs-btn" class="glass-btn" data-focus>Sous-titres</button>
-            <button id="osd-cinema-btn" class="glass-btn" data-focus>Ambiance Cinéma</button>
+            <button id="osd-zap-btn" class="glass-btn hidden" data-focus><i data-ico="list" class="ico-sm"></i> <span data-i18n="live.channelList">Channels</span></button>
+            <button id="osd-audio-btn" class="glass-btn" data-focus data-i18n="audio">Audio</button>
+            <button id="osd-subs-btn" class="glass-btn" data-focus data-i18n="player.subtitles">Subtitles</button>
+            <button id="osd-cinema-btn" class="glass-btn hidden" data-focus data-i18n="cinema.lighting">Cinema Lighting</button>
           </div>
         </div>
       </div>
@@ -173,10 +170,10 @@
       <div id="slideshow-location" class="slideshow-location"></div>
     </div>
     <div class="slideshow-controls">
-      <button id="slideshow-prev" class="glass-btn" data-focus>Précédent</button>
-      <button id="slideshow-pause" class="glass-btn" data-focus>Pause</button>
-      <button id="slideshow-next" class="glass-btn" data-focus>Suivant</button>
-      <button id="slideshow-close" class="glass-btn" data-focus>Fermer</button>
+      <button id="slideshow-prev" class="glass-btn" data-focus data-i18n="previous">Previous</button>
+      <button id="slideshow-pause" class="glass-btn" data-focus data-i18n="pause">Pause</button>
+      <button id="slideshow-next" class="glass-btn" data-focus data-i18n="next">Next</button>
+      <button id="slideshow-close" class="glass-btn" data-focus data-i18n="close">Close</button>
     </div>
   </div>
 
@@ -187,10 +184,10 @@
   <div id="pip-overlay" class="pip-overlay hidden">
     <div class="pip-header">
       <span class="pip-live-dot"></span>
-      <span id="pip-title">Caméra Salon</span>
-      <button id="pip-close" class="pip-close" data-focus><i data-ico="x" class="ico-sm"></i></button>
+      <span id="pip-title" data-i18n="nav.camera">Camera</span>
+      <button id="pip-close" class="pip-close" data-focus aria-label="Close" data-i18n-aria="close"><i data-ico="x" class="ico-sm"></i></button>
     </div>
-    <img id="pip-img" alt="Caméra Salon" />
+    <img id="pip-img" alt="Camera" data-i18n-alt="nav.camera" />
   </div>
 
   <!-- On-screen TV keyboard -->
@@ -218,11 +215,13 @@
   <!-- Apple TV Screensaver -->
   <div id="screensaver-overlay" class="screensaver-overlay hidden">
     <div id="screensaver-bg" class="screensaver-bg"></div>
+    <canvas id="screensaver-canvas" class="screensaver-canvas hidden"></canvas>
+    <video id="screensaver-video" class="screensaver-video hidden" autoplay loop muted playsinline></video>
     <div class="screensaver-vignette"></div>
     <div id="screensaver-info" class="screensaver-info">
       <div id="ss-clock" class="ss-clock">20:45</div>
-      <div id="ss-date" class="ss-date">Dimanche 6 décembre</div>
-      <div id="ss-meta" class="ss-meta">Salon 21,2°C · Extérieur 12°C</div>
+      <div id="ss-date" class="ss-date"></div>
+      <div id="ss-meta" class="ss-meta"></div>
       <div id="ss-caption" class="ss-caption"></div>
     </div>
   </div>
@@ -230,6 +229,7 @@
   <!-- Hidden global audio player for Radio & Music -->
   <audio id="tv-audio" crossorigin="anonymous"></audio>
 
+  <script src="/tv/i18n.js"></script>
   <script src="/tv/icons.js"></script>
   <script src="/tv/tv.js"></script>
 </body>

@@ -10,8 +10,8 @@ import httpx
 class SeerrClient:
     """Async Seerr API wrapper supporting trending discovery, search, and 1-tap requests."""
 
-    def __init__(self, base_url: str = "https://seerr.timoz.fr", api_key: str = "") -> None:
-        self.base_url = (base_url or "https://seerr.timoz.fr").rstrip("/")
+    def __init__(self, base_url: str = "", api_key: str = "") -> None:
+        self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
         self._cookie_jar: dict[str, str] = {}
         self._http = httpx.AsyncClient(

@@ -1,9 +1,17 @@
+# TV Hub Wayland kiosk session.
+# Install to /etc/systemd/system/timoz-tv-session.service, then:
+#   systemctl daemon-reload && systemctl enable --now timoz-tv-session.service
+#
+# The session runs as a dedicated kiosk user (default: app-tv). Change
+# User=/Group= below to match your own kiosk user.
+
 [Unit]
-Description=Timoz TV Wayland Kiosk Session (labwc + Chromium VA-API + UxPlay)
+Description=TV Hub Wayland Kiosk Session (labwc + Chromium VA-API + UxPlay)
 After=systemd-user-sessions.service sound.target bluetooth.target docker.service
 Conflicts=getty@tty1.service
 
 [Service]
+# Dedicated kiosk user (KIOSK_USER=app-tv)
 User=app-tv
 Group=app-tv
 PAMName=login
@@ -12,7 +20,8 @@ StandardInput=tty
 StandardOutput=journal
 StandardError=journal
 UnsetEnvironment=TERM
-Environment=XDG_RUNTIME_DIR=/run/user/1053
+# %U expands to the UID of User= above, keeping this file user-agnostic
+Environment=XDG_RUNTIME_DIR=/run/user/%U
 Environment=WLR_LIBINPUT_NO_DEVICES=1
 ExecStartPre=-/usr/bin/pkill -TERM -u app-tv -f "timoz-tv-launch\\.sh|chromium|uxplay|gcr-prompter"
 ExecStartPre=-/bin/sleep 0.5

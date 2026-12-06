@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-pydantic \
     python3-uvicorn \
     python3-websockets \
+    python3-yaml \
     wlopm \
     wlr-randr \
     && rm -rf /var/lib/apt/lists/* \
@@ -32,6 +33,7 @@ WORKDIR /srv/app
 
 COPY app ./app
 COPY web ./web
+COPY config.schema.json ./config.schema.json
 
 EXPOSE 8099
 

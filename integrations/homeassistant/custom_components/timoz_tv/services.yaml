@@ -1,9 +1,9 @@
 show_toast:
-  name: Afficher une notification sur la TV
-  description: Affiche une pilule toast Liquid Glass en haut de la TV.
+  name: Show a notification on the TV
+  description: Displays a Liquid Glass toast pill at the top of the TV screen.
   fields:
     title:
-      name: Titre
+      name: Title
       required: true
       selector:
         text:
@@ -13,13 +13,13 @@ show_toast:
       selector:
         text:
     color:
-      name: Couleur
+      name: Color
       default: teal
       selector:
         select:
           options: [teal, blue, purple, amber, red, green]
     duration:
-      name: Durée (secondes)
+      name: Duration (seconds)
       default: 6
       selector:
         number:
@@ -27,41 +27,41 @@ show_toast:
           max: 30
 
 show_camera_pip:
-  name: Afficher la caméra Salon en PiP
-  description: Ouvre ou ferme la fenêtre flottante caméra Frigate sur la TV.
+  name: Show the camera picture-in-picture on the TV
+  description: Opens or closes the floating camera window on the TV.
   fields:
     show:
-      name: Afficher
+      name: Show
       default: true
       selector:
         boolean:
     duration:
-      name: Durée d'affichage (secondes)
+      name: Display duration (seconds)
       default: 18
       selector:
         number:
           min: 5
           max: 120
     title:
-      name: Titre
-      default: Caméra Salon
+      name: Title
+      default: Camera
       selector:
         text:
 
 launch_app:
-  name: Ouvrir une application sur la TV
-  description: Bascule Timoz TV vers une vue ou un mode spécifique.
+  name: Open an app on the TV
+  description: Switches TV Hub to a specific view or mode.
   fields:
     app:
-      name: Application
+      name: App
       required: true
       selector:
         select:
           options: [home, livetv, cinema, music, photos, gaming, maison, camera, youtube, airplay, screensaver]
 
 play_url:
-  name: Lire une URL vidéo ou audio sur la TV
-  description: Résout une URL YouTube/vidéo (yt-dlp) ou un flux radio et le lance sur la TV.
+  name: Play a video or audio URL on the TV
+  description: Resolves a YouTube/video URL (yt-dlp) or a radio stream and plays it on the TV.
   fields:
     url:
       name: URL
@@ -70,11 +70,11 @@ play_url:
         text:
 
 ask_ai:
-  name: Poser une question IA sur la TV
-  description: Exécute une commande vocale/texte avec Ollama Maison et l'affiche à l'écran.
+  name: Ask the on-screen AI a question
+  description: Runs a voice/text command through the local AI assistant and shows it on screen.
   fields:
     text:
-      name: Demande
+      name: Prompt
       required: true
       selector:
         text:

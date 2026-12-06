@@ -1,3 +1,4 @@
 #!/bin/sh
-# Lance la session graphique Timoz TV (PipeWire HDMI, Chromium VA-API, UxPlay AirPlay, Watcher Kyber/Kiosk)
+# Start the TV Hub graphical kiosk session (HDMI audio via PipeWire,
+# Chromium with VA-API, UxPlay AirPlay mirroring, extra-window watcher)
 /usr/local/bin/timoz-tv-launch.sh &

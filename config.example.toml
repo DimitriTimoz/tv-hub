@@ -1,0 +1,43 @@
+# =============================================================================
+# TV Hub - example TOML configuration
+# =============================================================================
+# Copy this file to `config.toml` next to docker-compose.yml (or use
+# `config.yaml`). Validate any config with:
+#   python3 -m app.config --validate config.toml
+# =============================================================================
+
+[app]
+name = "TV Hub"
+language = "en"            # "en" or "fr"
+keyboard_layout = "qwerty" # "qwerty" or "azerty"
+audio_hdmi_label = "TV (HDMI)"
+display_output = "HDMI-A-1"
+
+[jellyfin]
+enabled = true
+url = "https://jellyfin.example.com"
+api_key = "change-me"
+# user_id = ""             # Optional: pin a specific Jellyfin user ID
+device_name = "Living Room TV"
+device_id = "tv-hub-01"
+
+[iptv]
+enabled = true
+preset = "international"   # "international" or "fr"
+
+[youtube]
+enabled = true
+
+[screensaver]
+# fireplace_video_url = "https://example.com/fireplace.mp4"
+
+# [ollama]
+# enabled = true
+# url = "http://ollama.local:11434"
+# model = "qwen3.5:2b"
+
+# [home_assistant]
+# enabled = true
+# url = "http://homeassistant.local:8123"
+# token = "change-me"
+# blocked_entities = ["switch.critical_servers"]

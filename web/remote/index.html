@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr" translate="no">
+<html lang="en" translate="no">
 <head>
   <meta charset="UTF-8" />
   <meta name="google" content="notranslate" />
@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#050507" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Timoz TV" />
+  <meta name="apple-mobile-web-app-title" content="TV Hub" />
   <link rel="manifest" href="/remote/manifest.json" />
   <link rel="icon" href="/remote/icon.svg" type="image/svg+xml" />
-  <title>Télécommande · Timoz TV</title>
+  <title>TV Hub · Remote</title>
   <link rel="stylesheet" href="/remote/remote.css" />
 </head>
 <body>
@@ -18,9 +18,9 @@
     <div id="r-toast" class="r-toast" role="status" aria-live="polite"></div>
 
     <main class="r-views">
-      <!-- ONGLET 1 : TÉLÉCOMMANDE (ZERO SCROLL 100dvh) -->
-      <section class="r-view r-view-remote active" data-view="remote" aria-label="Télécommande">
-        <!-- Header Compact 52px -->
+      <!-- TAB 1: REMOTE (ZERO SCROLL 100dvh) -->
+      <section class="r-view r-view-remote active" data-view="remote" aria-label="Remote">
+        <!-- Compact Header 52px -->
         <header class="r-topbar">
           <div class="r-np-mini" id="r-np-mini">
             <div class="r-np-art" id="r-np-art">
@@ -28,73 +28,73 @@
             </div>
             <div class="r-np-meta">
               <div class="r-np-title-row">
-                <span class="r-dot" id="r-conn-dot" aria-label="Statut connexion"></span>
-                <span class="r-np-title" id="r-np-title">Timoz TV</span>
+                <span class="r-dot" id="r-conn-dot" aria-label="Connection status"></span>
+                <span class="r-np-title" id="r-np-title">TV Hub</span>
               </div>
-              <div class="r-np-sub" id="r-np-sub">Connexion…</div>
+              <div class="r-np-sub" id="r-np-sub" data-i18n="remote.connecting">Connecting…</div>
             </div>
           </div>
           <div class="r-top-actions">
-            <button id="r-cc-btn" class="r-circle-btn" type="button" title="Centre de contrôle" aria-label="Centre de contrôle">
+            <button id="r-cc-btn" class="r-circle-btn" type="button" title="Control Center" aria-label="Control Center" data-i18n-title="remote.control_center" data-i18n-aria="remote.control_center">
               <i data-ico="sliders"></i>
             </button>
-            <button id="r-power-btn" class="r-circle-btn danger" type="button" title="Veille / Allumer" aria-label="Veille / Allumer">
+            <button id="r-power-btn" class="r-circle-btn danger" type="button" title="Power" aria-label="Power" data-i18n-title="remote.power" data-i18n-aria="remote.power">
               <i data-ico="power"></i>
             </button>
           </div>
         </header>
 
-        <!-- Barre contextuelle de lecture / Zapping / Raccourcis -->
-        <section class="r-context-bar" aria-label="Contrôle contextuel">
-          <!-- Mode Scrubber (vidéo/audio avec durée > 0) -->
+        <!-- Contextual Bar: Scrubber / Live Zapping / Quick Shortcuts -->
+        <section class="r-context-bar" aria-label="Contextual controls">
+          <!-- Scrubber Mode (video/audio with duration > 0) -->
           <div id="r-ctx-seek" class="r-ctx-seek hidden">
             <span id="r-pos-txt" class="r-time">0:00</span>
-            <input id="r-seek-slider" class="r-range r-range-slim" type="range" min="0" max="100" value="0" aria-label="Position de lecture" />
+            <input id="r-seek-slider" class="r-range r-range-slim" type="range" min="0" max="100" value="0" aria-label="Playback position" data-i18n-aria="remote.playback_position" />
             <span id="r-dur-txt" class="r-time">0:00</span>
           </div>
 
-          <!-- Mode Zapping TV Direct -->
+          <!-- Live TV Zapping Mode -->
           <div id="r-ctx-live" class="r-ctx-live hidden">
-            <button id="r-ch-down" class="r-zap-btn" type="button" aria-label="Chaîne précédente">
+            <button id="r-ch-down" class="r-zap-btn" type="button" aria-label="Previous channel" data-i18n-aria="remote.prev_channel">
               <i data-ico="chevrons-down"></i>
               <span>Ch-</span>
             </button>
             <div class="r-live-pill">
               <span class="r-live-dot"></span>
-              <span id="r-live-ch-name" class="r-live-name">TV Direct</span>
+              <span id="r-live-ch-name" class="r-live-name" data-i18n="remote.live_tv">Live TV</span>
             </div>
-            <button id="r-ch-up" class="r-zap-btn" type="button" aria-label="Chaîne suivante">
+            <button id="r-ch-up" class="r-zap-btn" type="button" aria-label="Next channel" data-i18n-aria="remote.next_channel">
               <span>Ch+</span>
               <i data-ico="chevrons-up"></i>
             </button>
           </div>
 
-          <!-- Mode Raccourcis rapides (par défaut) -->
+          <!-- Quick Shortcuts Mode (default) -->
           <div id="r-ctx-quick" class="r-ctx-quick">
             <button class="r-qpill" type="button" data-cmd="home">
               <i data-ico="home"></i>
-              <span>Accueil</span>
+              <span data-i18n="remote.home">Home</span>
             </button>
-            <button class="r-qpill" type="button" data-app="livetv">
+            <button class="r-qpill" type="button" data-app="livetv" data-module="iptv">
               <i data-ico="tv"></i>
-              <span>TV Direct</span>
+              <span data-i18n="remote.live_tv">Live TV</span>
             </button>
-            <button class="r-qpill" type="button" data-app="youtube">
+            <button class="r-qpill" type="button" data-app="youtube" data-module="youtube">
               <i data-ico="youtube"></i>
               <span>YouTube</span>
             </button>
-            <button id="r-quick-pip-btn" class="r-qpill" type="button">
+            <button id="r-quick-pip-btn" class="r-qpill" type="button" data-module="camera">
               <i data-ico="pip"></i>
               <span>PiP</span>
             </button>
           </div>
         </section>
 
-        <!-- Grand Pavé Tactile Siri Remote + Mode D-Pad -->
-        <section class="r-pad-stage" id="r-pad-stage" aria-label="Pavé de navigation">
+        <!-- Siri-Style Touchpad + D-Pad Stage -->
+        <section class="r-pad-stage" id="r-pad-stage" aria-label="Navigation pad">
           <div class="r-pad-toolbar">
-            <div class="r-mode-pill" role="group" aria-label="Mode de navigation">
-              <button id="r-mode-touch" class="r-mode-opt active" type="button">Tactile</button>
+            <div class="r-mode-pill" role="group" aria-label="Navigation mode">
+              <button id="r-mode-touch" class="r-mode-opt active" type="button" data-i18n="remote.touch">Touch</button>
               <button id="r-mode-dpad" class="r-mode-opt" type="button">D-Pad</button>
             </div>
             <div class="r-vol-chip" id="r-pad-vol-chip">
@@ -103,7 +103,7 @@
             </div>
           </div>
 
-          <!-- Surface Pavé Tactile Siri -->
+          <!-- Touchpad Surface -->
           <div id="r-touchpad" class="r-touchpad">
             <div id="r-touch-surface" class="r-touch-surface">
               <span class="r-dir-cue up" data-dir="up"><i data-ico="chevron-up"></i></span>
@@ -112,13 +112,13 @@
               <span class="r-dir-cue right" data-dir="right"><i data-ico="chevron-right"></i></span>
               <div class="r-touch-center">
                 <div class="r-touch-ring" id="r-touch-ring"></div>
-                <div class="r-touch-hint" id="r-touch-hint">Glisser · Tap OK · 2× Lecture</div>
+                <div class="r-touch-hint" id="r-touch-hint" data-i18n="remote.touch_hint">Swipe · Tap OK · 2× Play/Pause</div>
               </div>
               <span class="r-touch-ripple" id="r-touch-ripple"></span>
             </div>
 
-            <!-- Tranche tactile verticale dédiée au volume -->
-            <div id="r-vol-rail" class="r-vol-rail" aria-label="Glisser verticalement pour régler le volume">
+            <!-- Dedicated Vertical Volume Rail -->
+            <div id="r-vol-rail" class="r-vol-rail" aria-label="Drag vertically to adjust volume" data-i18n-aria="remote.vol_rail_aria">
               <span class="r-vol-rail-cap">+</span>
               <div class="r-vol-rail-track">
                 <div id="r-vol-rail-fill" class="r-vol-rail-fill" style="height: 60%;"></div>
@@ -126,67 +126,67 @@
               <span class="r-vol-rail-cap">−</span>
             </div>
 
-            <!-- HUD volume discret pendant le glisser -->
+            <!-- Floating Volume HUD during drag -->
             <div id="r-vol-hud" class="r-vol-hud hidden">
               <i data-ico="volume-2"></i>
               <span id="r-vol-hud-val">60%</span>
             </div>
           </div>
 
-          <!-- Mode D-Pad discret -->
+          <!-- D-Pad Mode -->
           <div id="r-dpad" class="r-dpad hidden">
             <div class="r-dpad-grid">
               <div></div>
-              <button class="r-dpad-btn" type="button" data-cmd="up" aria-label="Haut"><i data-ico="chevron-up"></i></button>
+              <button class="r-dpad-btn" type="button" data-cmd="up" aria-label="Up" data-i18n-aria="remote.up"><i data-ico="chevron-up"></i></button>
               <div></div>
-              <button class="r-dpad-btn" type="button" data-cmd="left" aria-label="Gauche"><i data-ico="chevron-left"></i></button>
+              <button class="r-dpad-btn" type="button" data-cmd="left" aria-label="Left" data-i18n-aria="remote.left"><i data-ico="chevron-left"></i></button>
               <button class="r-dpad-btn ok" type="button" data-cmd="select" aria-label="OK">OK</button>
-              <button class="r-dpad-btn" type="button" data-cmd="right" aria-label="Droite"><i data-ico="chevron-right"></i></button>
+              <button class="r-dpad-btn" type="button" data-cmd="right" aria-label="Right" data-i18n-aria="remote.right"><i data-ico="chevron-right"></i></button>
               <div></div>
-              <button class="r-dpad-btn" type="button" data-cmd="down" aria-label="Bas"><i data-ico="chevron-down"></i></button>
+              <button class="r-dpad-btn" type="button" data-cmd="down" aria-label="Down" data-i18n-aria="remote.down"><i data-ico="chevron-down"></i></button>
               <div></div>
             </div>
           </div>
         </section>
 
-        <!-- Boutons physiques Siri Remote (2 rangées compactes) -->
-        <section class="r-physical-keys" aria-label="Boutons physiques">
-          <div class="r-keys-row r-keys-row1">
+        <!-- Physical Remote Keys (2 compact rows) -->
+        <section class="r-physical-keys" aria-label="Playback and volume controls">
+          <div id="r-keys-row1" class="r-keys-row r-keys-row1">
             <button class="r-key" type="button" data-cmd="back">
               <i data-ico="arrow-left"></i>
-              <span>Retour</span>
+              <span data-i18n="remote.back">Back</span>
             </button>
-            <button id="r-home-btn" class="r-key" type="button" title="Appui court : Accueil · Appui long : Centre de contrôle">
+            <button id="r-home-btn" class="r-key" type="button" title="Tap: Home · Hold: Control Center" data-i18n-title="remote.home_hint">
               <i data-ico="home"></i>
-              <span>Accueil</span>
+              <span data-i18n="remote.home">Home</span>
             </button>
             <button id="r-play-btn" class="r-key primary" type="button" data-cmd="play_pause">
               <i data-ico="play-pause"></i>
-              <span>Lecture</span>
+              <span data-i18n="remote.play">Play</span>
             </button>
-            <button id="r-pip-btn" class="r-key" type="button">
+            <button id="r-pip-btn" class="r-key" type="button" data-module="camera">
               <i data-ico="pip"></i>
               <span>PiP</span>
             </button>
           </div>
           <div class="r-keys-row r-keys-row2">
-            <button class="r-key compact" type="button" data-cmd="seek_relative" data-delta="-10" aria-label="Reculer 10 secondes">
+            <button class="r-key compact" type="button" data-cmd="seek_relative" data-delta="-10" aria-label="Rewind 10 seconds" data-i18n-aria="remote.rewind_10">
               <i data-ico="rewind"></i>
               <span>-10s</span>
             </button>
-            <button id="r-vol-down" class="r-key compact" type="button" aria-label="Baisser le volume">
+            <button id="r-vol-down" class="r-key compact" type="button" aria-label="Volume down" data-i18n-aria="remote.vol_down">
               <i data-ico="volume-1"></i>
               <span>Vol −</span>
             </button>
-            <button id="r-mute-btn" class="r-key compact" type="button" aria-label="Couper le son">
+            <button id="r-mute-btn" class="r-key compact" type="button" aria-label="Mute" data-i18n-aria="remote.mute">
               <i data-ico="volume-x"></i>
-              <span>Muet</span>
+              <span data-i18n="remote.mute">Mute</span>
             </button>
-            <button id="r-vol-up" class="r-key compact" type="button" aria-label="Monter le volume">
+            <button id="r-vol-up" class="r-key compact" type="button" aria-label="Volume up" data-i18n-aria="remote.vol_up">
               <i data-ico="volume-2"></i>
               <span>Vol +</span>
             </button>
-            <button class="r-key compact" type="button" data-cmd="seek_relative" data-delta="10" aria-label="Avancer 10 secondes">
+            <button class="r-key compact" type="button" data-cmd="seek_relative" data-delta="10" aria-label="Forward 10 seconds" data-i18n-aria="remote.forward_10">
               <i data-ico="forward"></i>
               <span>+10s</span>
             </button>
@@ -194,246 +194,172 @@
         </section>
       </section>
 
-      <!-- ONGLET 2 : MÉDIAS (PARCOURIR & LANCER EN 1 TAP) -->
-      <section class="r-view r-view-media" data-view="media" aria-label="Médias">
+      <!-- TAB 2: MEDIA (BROWSE & ONE-TAP LAUNCH) -->
+      <section class="r-view r-view-media" data-view="media" aria-label="Media">
         <header class="r-view-head">
           <div class="r-head-row">
-            <h1 class="r-view-title">Médias</h1>
-            <button id="r-media-refresh" class="r-circle-btn sm" type="button" title="Actualiser" aria-label="Actualiser le catalogue">
+            <h1 class="r-view-title" data-i18n="remote.media">Media</h1>
+            <button id="r-media-refresh" class="r-circle-btn sm" type="button" title="Refresh" aria-label="Refresh catalog" data-i18n-title="remote.refresh" data-i18n-aria="remote.refresh">
               <i data-ico="refresh"></i>
             </button>
           </div>
-          <div class="r-subtabs" role="tablist">
-            <button class="r-subtab active" type="button" data-media-tab="livetv">
+          <div id="r-subtabs" class="r-subtabs" role="tablist">
+            <button class="r-subtab active" type="button" data-media-tab="livetv" data-module="iptv">
               <i data-ico="tv"></i>
-              <span>TV Direct</span>
+              <span data-i18n="remote.live_tv">Live TV</span>
             </button>
-            <button class="r-subtab" type="button" data-media-tab="youtube">
+            <button class="r-subtab" type="button" data-media-tab="youtube" data-module="youtube">
               <i data-ico="youtube"></i>
               <span>YouTube</span>
             </button>
-            <button class="r-subtab" type="button" data-media-tab="cinema">
+            <button class="r-subtab" type="button" data-media-tab="cinema" data-module="jellyfin">
               <i data-ico="film"></i>
-              <span>Cinéma</span>
+              <span data-i18n="remote.cinema">Cinema</span>
             </button>
-            <button class="r-subtab" type="button" data-media-tab="radios">
+            <button class="r-subtab" type="button" data-media-tab="radios" data-module="music">
               <i data-ico="music"></i>
-              <span>Radios</span>
+              <span data-i18n="remote.radios">Radios</span>
             </button>
           </div>
         </header>
 
         <div class="r-media-body">
-          <!-- Sous-onglet TV Direct -->
+          <!-- Subtab: Live TV -->
           <div id="r-mtab-livetv" class="r-mtab">
             <div class="r-search-bar">
               <i data-ico="search"></i>
-              <input id="r-tv-filter" type="search" placeholder="Filtrer une chaîne (TF1, Arte, Info…)" autocomplete="off" />
-              <button id="r-tv-filter-clear" class="r-inline-clear hidden" type="button" aria-label="Effacer"><i data-ico="x"></i></button>
+              <input id="r-tv-filter" type="search" placeholder="Filter channels…" autocomplete="off" data-i18n-placeholder="remote.filter_channels" />
+              <button id="r-tv-filter-clear" class="r-inline-clear hidden" type="button" aria-label="Clear" data-i18n-aria="remote.clear"><i data-ico="x"></i></button>
             </div>
             <div id="r-tv-cats" class="r-hchips"></div>
             <div id="r-tv-grid" class="r-ch-grid"></div>
           </div>
 
-          <!-- Sous-onglet YouTube -->
+          <!-- Subtab: YouTube -->
           <div id="r-mtab-youtube" class="r-mtab hidden">
             <form id="r-yt-search-form" class="r-input-group">
               <div class="r-search-bar">
                 <i data-ico="search"></i>
-                <input id="r-yt-query" type="search" placeholder="Rechercher sur YouTube…" autocomplete="off" />
+                <input id="r-yt-query" type="search" placeholder="Search YouTube…" autocomplete="off" data-i18n-placeholder="remote.search_youtube" />
               </div>
-              <button id="r-yt-search-btn" class="r-action-btn primary" type="submit">Chercher</button>
+              <button id="r-yt-search-btn" class="r-action-btn primary" type="submit" data-i18n="remote.search">Search</button>
             </form>
 
             <form id="r-yt-url-form" class="r-input-group">
               <div class="r-search-bar">
                 <i data-ico="globe"></i>
-                <input id="r-yt-url" type="url" placeholder="Coller une URL YouTube / vidéo directe…" autocomplete="off" />
+                <input id="r-yt-url" type="url" placeholder="Paste YouTube or direct video URL…" autocomplete="off" data-i18n-placeholder="remote.paste_video_url" />
               </div>
               <button id="r-yt-url-btn" class="r-action-btn" type="submit">
                 <i data-ico="play"></i>
-                <span>Lancer</span>
+                <span data-i18n="remote.play">Play</span>
               </button>
             </form>
 
-            <div class="r-hchips" id="r-yt-cats">
-              <button class="r-chip active" type="button" data-yt-cat="tendances">Tendances</button>
-              <button class="r-chip" type="button" data-yt-cat="documentaires">Docu</button>
-              <button class="r-chip" type="button" data-yt-cat="tech">Tech</button>
-              <button class="r-chip" type="button" data-yt-cat="musique">Musique</button>
-              <button class="r-chip" type="button" data-yt-cat="chill">Chill</button>
-            </div>
+            <div class="r-hchips" id="r-yt-cats"></div>
 
             <div id="r-yt-grid" class="r-yt-grid"></div>
           </div>
 
-          <!-- Sous-onglet Cinéma (Jellyfin) -->
+          <!-- Subtab: Cinema (Jellyfin) -->
           <div id="r-mtab-cinema" class="r-mtab hidden">
             <div class="r-search-bar">
               <i data-ico="search"></i>
-              <input id="r-jf-query" type="search" placeholder="Rechercher un film ou une série Jellyfin…" autocomplete="off" />
-              <button id="r-jf-clear" class="r-inline-clear hidden" type="button" aria-label="Effacer"><i data-ico="x"></i></button>
+              <input id="r-jf-query" type="search" placeholder="Search movies or TV shows…" autocomplete="off" data-i18n-placeholder="remote.search_cinema" />
+              <button id="r-jf-clear" class="r-inline-clear hidden" type="button" aria-label="Clear" data-i18n-aria="remote.clear"><i data-ico="x"></i></button>
             </div>
 
             <div id="r-jf-resume-wrap" class="r-subsec hidden">
-              <div class="r-sec-lbl"><i data-ico="history"></i> Reprendre</div>
+              <div class="r-sec-lbl"><i data-ico="history"></i> <span data-i18n="remote.continue_watching">Continue Watching</span></div>
               <div id="r-jf-resume" class="r-resume-row"></div>
             </div>
 
             <div class="r-subsec">
-              <div id="r-jf-list-lbl" class="r-sec-lbl"><i data-ico="film"></i> Bibliothèque</div>
+              <div id="r-jf-list-lbl" class="r-sec-lbl"><i data-ico="film"></i> <span data-i18n="remote.library">Library</span></div>
               <div id="r-jf-grid" class="r-jf-list"></div>
             </div>
           </div>
 
-          <!-- Sous-onglet Radios -->
+          <!-- Subtab: Radios -->
           <div id="r-mtab-radios" class="r-mtab hidden">
-            <div class="r-sec-lbl"><i data-ico="music"></i> Radios Hi-Fi en direct</div>
+            <div class="r-sec-lbl"><i data-ico="music"></i> <span data-i18n="remote.live_radios">Live Hi-Fi Radios</span></div>
             <div id="r-radios-grid" class="r-radios-grid"></div>
+          </div>
+
+          <!-- Empty fallback if all media modules are disabled -->
+          <div id="r-media-empty" class="r-empty hidden">
+            <i data-ico="film"></i>
+            <span data-i18n="remote.no_media_modules">No media modules enabled</span>
           </div>
         </div>
       </section>
 
-      <!-- ONGLET 3 : MAISON (SCROLLABLE DANS SA VUE) -->
-      <section class="r-view r-view-home" data-view="home" aria-label="Maison">
+      <!-- TAB 3: HOME (DYNAMICALLY POPULATED FROM /api/config + HA STATE) -->
+      <section class="r-view r-view-home" data-view="home" aria-label="Home">
         <div class="r-scroll-view">
           <header class="r-head-row r-scroll-head">
-            <h1 class="r-view-title">Maison</h1>
+            <h1 class="r-view-title" data-i18n="remote.home">Home</h1>
             <span id="r-ha-badge" class="r-status-pill">
               <i data-ico="wifi"></i>
               <span id="r-ha-badge-txt">Home Assistant</span>
             </span>
           </header>
 
-          <!-- Éclairages -->
-          <section class="r-card">
+          <!-- Dynamic Lights Card -->
+          <section id="r-lights-card" class="r-card hidden">
             <div class="r-card-head">
-              <div class="r-sec-lbl"><i data-ico="lightbulb"></i> Éclairages</div>
-              <button id="r-lights-off-btn" class="r-ghost-btn" type="button">Tout éteindre</button>
+              <div class="r-sec-lbl"><i data-ico="lightbulb"></i> <span data-i18n="remote.lights">Lights</span></div>
+              <button id="r-lights-off-btn" class="r-ghost-btn" type="button" data-i18n="remote.all_off">All Off</button>
             </div>
-
-            <div class="r-light-item">
-              <div class="r-light-top">
-                <button id="r-salon-toggle" class="r-light-name" type="button">
-                  <span class="r-light-ico"><i data-ico="lightbulb"></i></span>
-                  <span>Lampe Salon</span>
-                </button>
-                <span id="r-salon-val" class="r-val">Éteint</span>
-              </div>
-              <input id="r-salon-slider" class="r-range" type="range" min="0" max="100" value="0" aria-label="Luminosité Lampe Salon" />
-            </div>
-
-            <div class="r-divider"></div>
-
-            <div class="r-light-item">
-              <div class="r-light-top">
-                <button id="r-chambre-toggle" class="r-light-name" type="button">
-                  <span class="r-light-ico"><i data-ico="bed"></i></span>
-                  <span>Chambre</span>
-                </button>
-                <span id="r-chambre-val" class="r-val">Éteinte</span>
-              </div>
-              <input id="r-chambre-slider" class="r-range" type="range" min="0" max="100" value="0" aria-label="Luminosité Chambre" />
-            </div>
+            <div id="r-lights-list" class="r-lights-list"></div>
           </section>
 
-          <!-- Scènes Hue -->
-          <section class="r-card">
-            <div class="r-sec-lbl"><i data-ico="sparkles"></i> Scènes Hue</div>
-            <div class="r-scenes-grid">
-              <button class="r-scene-tile" type="button" data-ha-domain="script" data-ha-service="routine_cinema">
-                <i data-ico="film"></i>
-                <span>Cinéma</span>
-              </button>
-              <button class="r-scene-tile" type="button" data-ha-domain="script" data-ha-service="routine_detente">
-                <i data-ico="sofa"></i>
-                <span>Détente</span>
-              </button>
-              <button class="r-scene-tile" type="button" data-ha-domain="scene" data-ha-service="turn_on" data-ha-entity="scene.apero_chaleureux">
-                <i data-ico="wine"></i>
-                <span>Apéro</span>
-              </button>
-              <button class="r-scene-tile" type="button" data-ha-domain="scene" data-ha-service="turn_on" data-ha-entity="scene.aurore_boreale">
-                <i data-ico="sparkles"></i>
-                <span>Aurore</span>
-              </button>
-              <button class="r-scene-tile" type="button" data-ha-domain="scene" data-ha-service="turn_on" data-ha-entity="scene.neon">
-                <i data-ico="zap"></i>
-                <span>Néon</span>
-              </button>
-              <button class="r-scene-tile" type="button" data-ha-domain="script" data-ha-service="routine_bonne_nuit">
-                <i data-ico="moon"></i>
-                <span>Bonne Nuit</span>
-              </button>
-            </div>
+          <!-- Dynamic Home Modes Card -->
+          <section id="r-modes-card" class="r-card hidden">
+            <div id="r-modes-lbl" class="r-sec-lbl"><i data-ico="home"></i> <span data-i18n="remote.home_mode">Home Mode</span></div>
+            <div id="r-modes-list" class="r-chip-wrap"></div>
           </section>
 
-          <!-- Interrupteurs Ambilight / Vie Privée / PiP -->
-          <section class="r-card">
-            <div class="r-sec-lbl"><i data-ico="sliders"></i> Interrupteurs</div>
-            <div class="r-toggle-list">
-              <button id="r-ambilight-btn" class="r-toggle-row" type="button">
-                <div class="r-toggle-meta">
-                  <i data-ico="palette"></i>
-                  <div>
-                    <div class="r-toggle-title">Ambilight Hue</div>
-                    <div class="r-toggle-sub">Synchronisation lumineuse TV</div>
-                  </div>
-                </div>
-                <span class="r-switch" aria-hidden="true"></span>
-              </button>
-
-              <button id="r-privacy-btn" class="r-toggle-row" type="button">
-                <div class="r-toggle-meta">
-                  <i data-ico="eye-off"></i>
-                  <div>
-                    <div class="r-toggle-title">Vie Privée Salon</div>
-                    <div class="r-toggle-sub">Masquer la caméra Frigate</div>
-                  </div>
-                </div>
-                <span class="r-switch" aria-hidden="true"></span>
-              </button>
-
-              <button id="r-home-pip-btn" class="r-toggle-row" type="button">
-                <div class="r-toggle-meta">
-                  <i data-ico="camera"></i>
-                  <div>
-                    <div class="r-toggle-title">PiP Caméra</div>
-                    <div class="r-toggle-sub">Afficher en incrustation TV</div>
-                  </div>
-                </div>
-                <span class="r-switch" aria-hidden="true"></span>
-              </button>
-            </div>
+          <!-- Dynamic Scenes & Scripts Card -->
+          <section id="r-scenes-card" class="r-card hidden">
+            <div class="r-sec-lbl"><i data-ico="sparkles"></i> <span data-i18n="remote.scenes">Scenes</span></div>
+            <div id="r-scenes-grid" class="r-scenes-grid"></div>
           </section>
 
-          <!-- Raccourcis TV -->
-          <section class="r-card">
-            <div class="r-sec-lbl"><i data-ico="layout"></i> Raccourcis TV</div>
-            <div class="r-shortcuts-grid">
-              <button class="r-shortcut-btn" type="button" data-app="gaming">
-                <i data-ico="gamepad"></i>
-                <span>Kyber Gaming</span>
-              </button>
-              <button id="r-kyber-exit-btn" class="r-shortcut-btn" type="button">
-                <i data-ico="stop"></i>
-                <span>Stop Jeu</span>
-              </button>
-              <button id="r-kiosk-btn" class="r-shortcut-btn" type="button">
-                <i data-ico="image"></i>
-                <span>Immich Kiosk</span>
-              </button>
-              <button class="r-shortcut-btn" type="button" data-app="airplay">
-                <i data-ico="airplay"></i>
-                <span>AirPlay</span>
-              </button>
-            </div>
+          <!-- Dynamic Toggles / Switches Card (Ambilight, Camera PiP, Privacy, HA Toggles) -->
+          <section id="r-toggles-card" class="r-card hidden">
+            <div class="r-sec-lbl"><i data-ico="sliders"></i> <span data-i18n="remote.controls">Controls</span></div>
+            <div id="r-toggle-list" class="r-toggle-list"></div>
           </section>
 
-          <!-- Sortie Audio -->
-          <section class="r-card">
+          <!-- Dynamic TV Shortcuts Card -->
+          <section id="r-shortcuts-card" class="r-card hidden">
+            <div class="r-sec-lbl"><i data-ico="layout"></i> <span data-i18n="remote.tv_shortcuts">TV Shortcuts</span></div>
+            <div id="r-shortcuts-grid" class="r-shortcuts-grid"></div>
+          </section>
+
+          <!-- Generic Sleep Timer Card -->
+          <section id="r-sleep-card" class="r-card">
             <div class="r-card-head">
-              <div class="r-sec-lbl"><i data-ico="volume-2"></i> Sortie audio</div>
+              <div class="r-sec-lbl"><i data-ico="alarm"></i> <span data-i18n="remote.sleep_timer">Sleep Timer</span></div>
+              <span id="r-sleep-val" class="r-val" data-i18n="remote.off">Off</span>
+            </div>
+            <div id="r-sleep-chips" class="r-chip-wrap"></div>
+          </section>
+
+          <!-- Generic Screensaver Card -->
+          <section id="r-screensaver-card" class="r-card">
+            <div class="r-card-head">
+              <div class="r-sec-lbl"><i data-ico="image"></i> <span data-i18n="remote.screensaver">Screensaver</span></div>
+              <button id="r-screensaver-start-btn" class="r-ghost-btn" type="button" data-i18n="remote.start">Start</button>
+            </div>
+            <div id="r-screensaver-chips" class="r-chip-wrap"></div>
+          </section>
+
+          <!-- Audio Output Card -->
+          <section id="r-audio-card" class="r-card">
+            <div class="r-card-head">
+              <div class="r-sec-lbl"><i data-ico="volume-2"></i> <span data-i18n="remote.audio_output">Audio Output</span></div>
               <span id="r-audio-vol-label" class="r-val">60%</span>
             </div>
             <div id="r-sink-chips" class="r-sinks-list"></div>
@@ -441,19 +367,19 @@
         </div>
       </section>
 
-      <!-- ONGLET 4 : CLAVIER & IA -->
-      <section class="r-view r-view-input" data-view="input" aria-label="Clavier et IA">
+      <!-- TAB 4: KEYBOARD & AI -->
+      <section class="r-view r-view-input" data-view="input" aria-label="Keyboard and AI">
         <div class="r-scroll-view">
           <header class="r-head-row r-scroll-head">
-            <h1 class="r-view-title">Clavier &amp; IA</h1>
+            <h1 id="r-input-view-title" class="r-view-title" data-i18n="remote.keyboard_ai">Keyboard &amp; AI</h1>
           </header>
 
-          <!-- Clavier Live TV -->
+          <!-- Live TV Keyboard -->
           <section class="r-card">
-            <div class="r-sec-lbl"><i data-ico="keyboard"></i> Clavier live vers la TV</div>
+            <div class="r-sec-lbl"><i data-ico="keyboard"></i> <span data-i18n="remote.tv_keyboard">TV Keyboard</span></div>
             <div class="r-search-bar r-kbd-bar">
               <i data-ico="keyboard"></i>
-              <input id="r-text-input" type="text" placeholder="Saisir en direct sur la TV…" autocomplete="off" autocorrect="off" />
+              <input id="r-text-input" type="text" placeholder="Type directly on TV…" autocomplete="off" autocorrect="off" data-i18n-placeholder="remote.type_on_tv" />
             </div>
             <div class="r-kbd-actions">
               <button id="r-kbd-ok" class="r-action-btn primary" type="button">
@@ -462,18 +388,30 @@
               </button>
               <button id="r-kbd-clear" class="r-action-btn" type="button">
                 <i data-ico="trash"></i>
-                <span>Effacer</span>
+                <span data-i18n="remote.clear">Clear</span>
               </button>
               <button class="r-action-btn" type="button" data-cmd="back">
                 <i data-ico="arrow-left"></i>
-                <span>Retour</span>
+                <span data-i18n="remote.back">Back</span>
               </button>
             </div>
           </section>
 
-          <!-- Envoyer une URL vidéo -->
-          <section class="r-card">
-            <div class="r-sec-lbl"><i data-ico="globe"></i> Envoyer une URL vidéo</div>
+          <!-- Quick Cinema Search (shown when modules.jellyfin is enabled) -->
+          <section id="r-input-cinema-card" class="r-card">
+            <div class="r-sec-lbl"><i data-ico="film"></i> <span data-i18n="remote.cinema_search">Cinema Search</span></div>
+            <form id="r-input-cinema-form" class="r-input-group">
+              <div class="r-search-bar">
+                <i data-ico="search"></i>
+                <input id="r-input-cinema-query" type="search" placeholder="Search movies or TV shows…" autocomplete="off" data-i18n-placeholder="remote.search_cinema" />
+              </div>
+              <button class="r-action-btn primary" type="submit" data-i18n="remote.search">Search</button>
+            </form>
+          </section>
+
+          <!-- Launch Video / URL (shown when modules.youtube is enabled) -->
+          <section id="r-url-card" class="r-card">
+            <div class="r-sec-lbl"><i data-ico="globe"></i> <span data-i18n="remote.launch_video_url">Launch Video / URL</span></div>
             <form id="r-url-form" class="r-input-group">
               <div class="r-search-bar">
                 <i data-ico="globe"></i>
@@ -481,57 +419,36 @@
               </div>
               <button id="r-url-btn" class="r-action-btn primary" type="submit">
                 <i data-ico="send"></i>
-                <span>Lire</span>
+                <span data-i18n="remote.play">Play</span>
               </button>
             </form>
           </section>
 
-          <!-- Assistant IA Maison (Ollama Qwen3.5) -->
-          <section class="r-card r-ai-card">
+          <!-- Home Assistant AI Assistant (shown when modules.ai_assistant is enabled) -->
+          <section id="r-ai-card" class="r-card r-ai-card hidden">
             <div class="r-card-head">
-              <div class="r-sec-lbl"><i data-ico="bot"></i> Assistant IA Maison</div>
-              <span class="r-meta-tag">Ollama Qwen3.5</span>
+              <div class="r-sec-lbl"><i data-ico="bot"></i> <span id="r-ai-title">Home Assistant AI</span></div>
+              <span id="r-ai-subtitle" class="r-meta-tag hidden"></span>
             </div>
 
             <form id="r-ai-form" class="r-ai-composer">
               <div class="r-search-bar">
                 <i data-ico="sparkles"></i>
-                <input id="r-ai-input" type="text" placeholder="Demander à la maison…" autocomplete="off" />
+                <input id="r-ai-input" type="text" placeholder="Ask your home…" autocomplete="off" data-i18n-placeholder="remote.ask_home_placeholder" />
               </div>
               <div class="r-ai-btns">
                 <button id="r-mic-btn" class="r-action-btn r-mic-btn" type="button">
                   <i data-ico="mic"></i>
-                  <span id="r-mic-label">Dicter</span>
+                  <span id="r-mic-label" data-i18n="remote.dictate">Dictate</span>
                 </button>
                 <button id="r-ask-btn" class="r-action-btn primary" type="submit">
                   <i data-ico="send"></i>
-                  <span>Demander</span>
+                  <span data-i18n="remote.ask">Ask</span>
                 </button>
               </div>
             </form>
 
-            <div class="r-ai-prompts">
-              <button class="r-chip" type="button" data-ai-prompt="Fais-moi un résumé rapide de la maison, météo et énergie.">
-                <i data-ico="bar-chart"></i>
-                <span>Résumé maison</span>
-              </button>
-              <button class="r-chip" type="button" data-ai-prompt="Quel est l'état du homelab et des services ?">
-                <i data-ico="server"></i>
-                <span>État Homelab</span>
-              </button>
-              <button class="r-chip" type="button" data-ai-prompt="Mets une ambiance lumineuse chaleureuse pour la soirée.">
-                <i data-ico="lightbulb"></i>
-                <span>Ambiance soirée</span>
-              </button>
-              <button class="r-chip" type="button" data-ai-prompt="Quel est mon prochain événement et mon prochain réveil ?">
-                <i data-ico="calendar"></i>
-                <span>Agenda &amp; réveil</span>
-              </button>
-              <button class="r-chip" type="button" data-ai-prompt="Prépare la maison pour la nuit et éteins les lumières.">
-                <i data-ico="moon"></i>
-                <span>Bonne nuit</span>
-              </button>
-            </div>
+            <div id="r-ai-prompts" class="r-ai-prompts"></div>
 
             <div id="r-ai-reply" class="r-ai-reply hidden" aria-live="polite"></div>
           </section>
@@ -539,27 +456,28 @@
       </section>
     </main>
 
-    <!-- Bottom Tab Bar iOS fixe -->
-    <nav class="r-tabbar" role="tablist" aria-label="Navigation principale">
+    <!-- Fixed Bottom Tab Bar -->
+    <nav id="r-tabbar" class="r-tabbar" role="tablist" aria-label="Primary navigation">
       <button class="r-tab active" type="button" role="tab" aria-selected="true" data-tab="remote">
         <i data-ico="tv"></i>
-        <span>Télécommande</span>
+        <span data-i18n="remote.tab_remote">Remote</span>
       </button>
       <button class="r-tab" type="button" role="tab" aria-selected="false" data-tab="media">
         <i data-ico="film"></i>
-        <span>Médias</span>
+        <span data-i18n="remote.tab_media">Media</span>
       </button>
       <button class="r-tab" type="button" role="tab" aria-selected="false" data-tab="home">
         <i data-ico="home"></i>
-        <span>Maison</span>
+        <span data-i18n="remote.tab_home">Home</span>
       </button>
       <button class="r-tab" type="button" role="tab" aria-selected="false" data-tab="input">
         <i data-ico="keyboard"></i>
-        <span>Clavier &amp; IA</span>
+        <span id="r-tab-input-label" data-i18n="remote.tab_input">Keyboard &amp; AI</span>
       </button>
     </nav>
   </div>
 
+  <script src="/tv/i18n.js"></script>
   <script src="/tv/icons.js"></script>
   <script src="/remote/remote.js"></script>
 </body>

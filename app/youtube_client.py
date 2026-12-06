@@ -24,7 +24,16 @@ from .iptv_client import CHUNK_SIZE, is_playlist_url
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 DIRECT_PATH = re.compile(r"\.(mp4|m4v|webm|m3u8)$", re.IGNORECASE)
 DEFAULT_SIGNING_SECRET = token_hex(32)
-YOUTUBE_CATEGORIES = {
+YOUTUBE_CATEGORIES_EN = {
+    "trending": ("Trending", "trending videos this week"),
+    "documentaries": ("Documentaries", "full documentary in English"),
+    "tech": ("Tech", "technology and science news"),
+    "music": ("Music", "new music releases"),
+    "cinema": ("Cinema", "new movie trailers"),
+    "gaming": ("Gaming", "video game news and gameplay"),
+    "chill": ("Chill", "lofi chill relaxing music"),
+}
+YOUTUBE_CATEGORIES_FR = {
     "tendances": ("Tendances", "tendances YouTube France cette semaine"),
     "documentaires": ("Documentaires", "documentaire complet en français"),
     "tech": ("Tech", "actualité tech et sciences en français"),
@@ -34,7 +43,9 @@ YOUTUBE_CATEGORIES = {
     "chill": ("Chill", "lofi chill détente France"),
 }
 _FEED_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-_FEED_LOCKS = {category: asyncio.Lock() for category in YOUTUBE_CATEGORIES}
+YOUTUBE_CATEGORIES = YOUTUBE_CATEGORIES_EN
+_FEED_LOCKS: dict[str, asyncio.Lock] = {}
+_LEGACY_CATEGORY_IDS = {"tendances": "trending", "documentaires": "documentaries", "musique": "music"}
 _YOUTUBE_FORMAT = (
     "best[protocol^=m3u8][vcodec^=avc1][height<=1080]/"
     "bestvideo[protocol^=http][ext=mp4][vcodec^=avc1][height<=1080]+"
@@ -104,7 +115,7 @@ def verify_youtube_sig(signing_secret: str, sig: str, *urls: str) -> bool:
 
 def make_youtube_proxy_url(signing_secret: str, url: str) -> str:
     if not _is_youtube_media_url(url):
-        raise ValueError("Origine vidéo YouTube invalide")
+        raise ValueError("Invalid YouTube video origin")
     query = urlencode({"url": url, "sig": sign_youtube_url(signing_secret, url)})
     return f"/api/youtube/proxy?{query}"
 
@@ -112,7 +123,7 @@ def make_youtube_proxy_url(signing_secret: str, url: str) -> str:
 async def validate_youtube_media_request(request: httpx.Request) -> None:
     # HTTPX calls this hook for the initial request and every redirect.
     if not _is_youtube_media_url(str(request.url)):
-        raise ValueError("Origine vidéo YouTube invalide")
+        raise ValueError("Invalid YouTube video origin")
 
 
 async def get_sponsorblock_segments(video_id: str) -> list[dict[str, Any]]:
@@ -162,7 +173,7 @@ async def _run_yt_dlp(*args: str, timeout: float) -> dict[str, Any]:
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
         except TimeoutError as exc:
-            raise RuntimeError("Délai dépassé lors de la résolution vidéo") from exc
+            raise RuntimeError("Video resolution timed out") from exc
         finally:
             if proc.returncode is None:
                 with CancelScope(shield=True):
@@ -175,7 +186,7 @@ async def _run_yt_dlp(*args: str, timeout: float) -> dict[str, Any]:
         if runtime and "no such option: --js-runtimes" in error.lower():
             runtime = []
             continue
-        raise RuntimeError(error.strip().splitlines()[-1] if error.strip() else "Impossible de résoudre la vidéo")
+        raise RuntimeError(error.strip().splitlines()[-1] if error.strip() else "Could not resolve the video")
 
 
 def _video_metadata(info: dict[str, Any], video_id: str, webpage_url: str) -> dict[str, Any]:
@@ -185,7 +196,7 @@ def _video_metadata(info: dict[str, Any], video_id: str, webpage_url: str) -> di
         thumbnail = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
     return {
         "id": video_id,
-        "title": info.get("title") or "Vidéo",
+        "title": info.get("title") or "Video",
         "channel": info.get("channel") or info.get("uploader") or "",
         "duration": int(info.get("duration") or 0),
         "thumbnail": thumbnail or "",
@@ -218,17 +229,58 @@ async def search_youtube(query: str, limit: int = 12) -> list[dict[str, Any]]:
     return results
 
 
-async def get_youtube_feed(category: str = "tendances", limit: int = 16) -> list[dict[str, Any]]:
+def get_youtube_categories(language: str = "en", custom: Any = None) -> dict[str, tuple[str, str]]:
+    defaults = YOUTUBE_CATEGORIES_FR if language == "fr" else YOUTUBE_CATEGORIES_EN
+    categories = {}
+    if isinstance(custom, dict):
+        custom = [
+            {"id": key, **value} if isinstance(value, dict) else {"id": key, "label": value}
+            for key, value in custom.items()
+        ]
+    if isinstance(custom, list):
+        for entry in custom:
+            if not isinstance(entry, dict):
+                continue
+            label = entry.get("label") or entry.get("name")
+            category = entry.get("id") or (
+                re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") if isinstance(label, str) else ""
+            )
+            if not isinstance(category, str) or not re.fullmatch(r"[a-z0-9_-]+", category):
+                continue
+            default_label, default_query = defaults.get(category, (category, category))
+            label = label if isinstance(label, str) and label.strip() else default_label
+            query = entry.get("query") or entry.get("search_query")
+            if not isinstance(query, str) or not query.strip():
+                query = default_query if category in defaults else label
+            categories[category] = (label, query)
+    return categories or defaults
+
+
+def resolve_youtube_category(category: str, categories: dict[str, tuple[str, str]]) -> str:
     category = category.strip().lower()
-    if category not in YOUTUBE_CATEGORIES:
-        raise ValueError("Catégorie YouTube inconnue")
-    async with _FEED_LOCKS[category]:
-        cached = _FEED_CACHE.get(category)
+    if not category:
+        return next(iter(categories))
+    if category in categories:
+        return category
+    for legacy, english in _LEGACY_CATEGORY_IDS.items():
+        alternate = english if category == legacy else legacy if category == english else ""
+        if alternate in categories:
+            return alternate
+    raise ValueError("Unknown YouTube category")
+
+
+async def get_youtube_feed(
+    category: str = "", limit: int = 16, categories: dict[str, tuple[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    categories = categories or YOUTUBE_CATEGORIES_EN
+    query = categories[resolve_youtube_category(category, categories)][1]
+    async with _FEED_LOCKS.setdefault(query, asyncio.Lock()):
+        cached = _FEED_CACHE.get(query)
         if cached and time.monotonic() < cached[0]:
             return cached[1][:limit]
-        items = await search_youtube(YOUTUBE_CATEGORIES[category][1], 18)
+        items = await search_youtube(query, 18)
         if items:
-            _FEED_CACHE[category] = (time.monotonic() + 900, items)
+            _FEED_CACHE[query] = (time.monotonic() + 900, items)
         elif cached:
             items = cached[1]
         return items[:limit]
@@ -252,14 +304,14 @@ async def resolve_video_url(target: str, signing_secret: str = DEFAULT_SIGNING_S
     if video_id:
         clean = _watch_url(video_id)
     elif not _is_valid_url(clean):
-        raise ValueError("Protocole HTTP/HTTPS requis" if clean else "URL vide")
+        raise ValueError("HTTP or HTTPS is required" if clean else "Empty URL")
 
     info: dict[str, Any] = {}
     if not video_id and DIRECT_PATH.search(urlsplit(clean).path):
         info = {
             "url": clean,
             "title": urlsplit(clean).path.rsplit("/", 1)[-1],
-            "channel": "Flux direct",
+            "channel": "Direct stream",
         }
     else:
         selector = _YOUTUBE_FORMAT if video_id else "best[ext=mp4][height<=1080]/best[height<=1080]/best"
@@ -315,7 +367,7 @@ async def resolve_video_url(target: str, signing_secret: str = DEFAULT_SIGNING_S
                 mux_video_url = mux_audio_url = ""
         _remember_youtube_video(metadata)
     elif not stream_url:
-        raise RuntimeError("Aucun flux vidéo compatible trouvé")
+        raise RuntimeError("No compatible video stream found")
 
     embed_url = ""
     if video_id:
@@ -360,7 +412,7 @@ async def stream_ffmpeg_mux(video_url: str, audio_url: str) -> AsyncIterator[byt
         while chunk := await proc.stdout.read(CHUNK_SIZE):
             yield chunk
         if await proc.wait():
-            raise RuntimeError("Échec du remuxage vidéo")
+            raise RuntimeError("Video remuxing failed")
     finally:
         if proc.returncode is None:
             with CancelScope(shield=True):

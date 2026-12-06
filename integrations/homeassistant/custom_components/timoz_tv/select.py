@@ -1,4 +1,4 @@
-"""Select entities for Timoz TV (Audio output & Screensaver mode)."""
+"""Select entities for TV Hub (Audio Output & Screensaver mode)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, SCREENSAVER_OPTIONS
+from .const import DOMAIN, SCREENSAVER_OPTIONS, normalize_screensaver_mode
 from .coordinator import TimozTvCoordinator
+
+DEFAULT_AUDIO_LABEL = "TV (HDMI)"
 
 
 async def async_setup_entry(
@@ -23,10 +25,10 @@ async def async_setup_entry(
 
 
 class TimozTvAudioOutputSelect(CoordinatorEntity[TimozTvCoordinator], SelectEntity):
-    """Selects HDMI or Bluetooth audio sink on the NUC."""
+    """Selects the active audio output (HDMI or Bluetooth sink)."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Sortie Audio"
+    _attr_name = "TV Hub Audio Output"
     _attr_unique_id = "timoz_tv_audio_output"
     _attr_icon = "mdi:speaker-wireless"
 
@@ -38,11 +40,11 @@ class TimozTvAudioOutputSelect(CoordinatorEntity[TimozTvCoordinator], SelectEnti
     def options(self) -> list[str]:
         sinks = self.coordinator.data.get("audio_sinks") or []
         labels = [str(s["label"]) for s in sinks if s.get("label")]
-        return labels or ["TV Toshiba (HDMI)"]
+        return labels or [DEFAULT_AUDIO_LABEL]
 
     @property
     def current_option(self) -> str | None:
-        cur = str(self.coordinator.data.get("active_audio_label") or "TV Toshiba (HDMI)")
+        cur = str(self.coordinator.data.get("active_audio_label") or DEFAULT_AUDIO_LABEL)
         if cur not in self.options:
             return self.options[0]
         return cur
@@ -52,10 +54,10 @@ class TimozTvAudioOutputSelect(CoordinatorEntity[TimozTvCoordinator], SelectEnti
 
 
 class TimozTvScreensaverSelect(CoordinatorEntity[TimozTvCoordinator], SelectEntity):
-    """Selects the Apple TV screensaver style."""
+    """Selects the Apple TV style screensaver."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Économiseur"
+    _attr_name = "TV Hub Screensaver"
     _attr_unique_id = "timoz_tv_screensaver"
     _attr_icon = "mdi:image-multiple-outline"
     _attr_options = list(SCREENSAVER_OPTIONS)
@@ -66,7 +68,7 @@ class TimozTvScreensaverSelect(CoordinatorEntity[TimozTvCoordinator], SelectEnti
 
     @property
     def current_option(self) -> str | None:
-        cur = str(self.coordinator.data.get("screensaver_mode") or SCREENSAVER_OPTIONS[0])
+        cur = normalize_screensaver_mode(str(self.coordinator.data.get("screensaver_mode") or SCREENSAVER_OPTIONS[0]))
         return cur if cur in SCREENSAVER_OPTIONS else SCREENSAVER_OPTIONS[0]
 
     async def async_select_option(self, option: str) -> None:

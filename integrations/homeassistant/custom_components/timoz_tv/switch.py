@@ -1,4 +1,4 @@
-"""Switch entities for Timoz TV (Ambilight Hue & Kyber Gaming RTX 4060)."""
+"""Switch entities for TV Hub (Ambilight & Game Streaming)."""
 
 from __future__ import annotations
 
@@ -20,15 +20,15 @@ async def async_setup_entry(
     coordinator: TimozTvCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([
         TimozTvAmbilightSwitch(coordinator),
-        TimozTvKyberGamingSwitch(coordinator),
+        TimozTvGamingSwitch(coordinator),
     ])
 
 
 class TimozTvAmbilightSwitch(CoordinatorEntity[TimozTvCoordinator], SwitchEntity):
-    """Toggles Ambilight Hue sync on the TV player."""
+    """Toggles ambient light sync on the TV player."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Ambilight Hue"
+    _attr_name = "TV Hub Ambilight Hue"
     _attr_unique_id = "timoz_tv_ambilight_hue"
     _attr_icon = "mdi:television-ambient-light"
 
@@ -47,11 +47,11 @@ class TimozTvAmbilightSwitch(CoordinatorEntity[TimozTvCoordinator], SwitchEntity
         await self.coordinator.async_send_command("set_ambilight", {"enabled": False})
 
 
-class TimozTvKyberGamingSwitch(CoordinatorEntity[TimozTvCoordinator], SwitchEntity):
-    """Starts/stops Kyber Gaming on Ryzen RTX 4060 and launches fullscreen on TV."""
+class TimozTvGamingSwitch(CoordinatorEntity[TimozTvCoordinator], SwitchEntity):
+    """Starts/stops the remote game streaming host and launches fullscreen on the TV."""
 
     _attr_has_entity_name = False
-    _attr_name = "Timoz TV Kyber Gaming"
+    _attr_name = "TV Hub Game Streaming"
     _attr_unique_id = "timoz_tv_kyber_gaming"
     _attr_icon = "mdi:controller"
 

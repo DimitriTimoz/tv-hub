@@ -1,90 +1,97 @@
+# TV Hub - generic Docker Compose setup
+#
+# Quick start:
+#   cp config.example.yaml config.yaml   # then edit config.yaml
+#   mkdir -p data && cp config.yaml data/config.yaml
+#   docker compose up -d
+#
+# The TV UI is then available at http://localhost:8099 and the mobile remote
+# at http://localhost:8099/remote
+
 services:
-  timoz-tv:
-    build:
-      context: ./build
-      dockerfile: Dockerfile
-    image: timoz-tv:latest
-    container_name: timoz-tv
+  tv-hub:
+    build: .
+    image: tv-hub:latest
+    container_name: tv-hub
     restart: unless-stopped
-    user: "1053:1053"
+    # Run as your own user instead of root (optional but recommended):
+    # user: "1000:1000"
     ports:
-      - "127.0.0.1:8099:8099"
+      - "8099:8099"
     environment:
-      - TZ=Europe/Paris
-      - TIMOZ_TV_BASE_DIR=/data
-      - TIMOZ_TV_WEB_DIR=/srv/app/web
-      - TIMOZ_TV_SECRETS_PATH=/data/secrets.json
-      - TIMOZ_TV_STATE_PATH=/data/state.json
-      - TIMOZ_TV_CACHE_DIR=/data/cache
-      - TIMOZ_TV_KYBER_KEY=/data/kyber_key
-      - TIMOZ_TV_WINDOW_CMD=/run/user/1053/timoz-tv-window.cmd
-      - TIMOZ_TV_AIRPLAY_STATUS=/run/user/1053/timoz-tv-airplay.json
-      - XDG_RUNTIME_DIR=/run/user/1053
-      - PULSE_SERVER=unix:/run/user/1053/pulse/native
+      - TZ=UTC
+      # All persistent data (config.yaml, state, cache, secrets) lives in /data
+      - TV_HUB_BASE_DIR=/data
+      - TV_HUB_CONFIG_PATH=/data/config.yaml
+      - TV_HUB_SECRETS_PATH=/data/secrets.json
+      - TV_HUB_STATE_PATH=/data/state.json
+      - TV_HUB_CACHE_DIR=/data/cache
+      - TV_HUB_WEB_DIR=/srv/app/web
     volumes:
       - ./data:/data
-      - /run/user/1053:/run/user/1053
-      - /sys/class/drm/card0-HDMI-A-1/dpms:/sys/class/drm/card0-HDMI-A-1/dpms:ro
-    extra_hosts:
-      - "stream.timoz.fr:192.168.1.14"
-      - "photos.timoz.fr:192.168.1.14"
-      - "ollama.timoz.fr:192.168.1.14"
-      - "seerr.timoz.fr:192.168.1.14"
-      - "radarr.timoz.fr:192.168.1.14"
-      - "sonarr.timoz.fr:192.168.1.14"
-      - "prowlarr.timoz.fr:192.168.1.14"
-      - "bazarr.timoz.fr:192.168.1.14"
-      - "ha.timoz.fr:192.168.1.2"
-      - "music.timoz.fr:192.168.1.2"
-      - "kiosk.timoz.fr:192.168.1.2"
-      - "tv.timoz.fr:192.168.1.2"
-      - "host.docker.internal:host-gateway"
-    networks:
-      - caddy_net
+    # --- Optional: Linux Wayland kiosk / host audio integration -------------
+    # When running the kiosk session on the Docker host (see wayland/ and
+    # systemd/), uncomment these to give the container access to the host
+    # Wayland/PulseAudio runtime and to the DRM display power control:
+    # - XDG_RUNTIME_DIR=/run/user/1000
+    # - PULSE_SERVER=unix:/run/user/1000/pulse/native
+    # volumes:
+    #   - /run/user/1000:/run/user/1000
+    #   - /sys/class/drm/card0-HDMI-A-1/dpms:/sys/class/drm/card0-HDMI-A-1/dpms:ro
+    # -------------------------------------------------------------------------
     security_opt:
       - no-new-privileges:true
     logging:
-      driver: journald
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
+  # Optional: Immich Kiosk companion (photo-frame mode).
+  # Enable with: docker compose --profile kiosk up -d
+  # Requires the `immich.kiosk_enabled: true` option in config.yaml.
   immich-kiosk:
+    profiles: ["kiosk"]
     image: ghcr.io/damongolding/immich-kiosk:latest
-    container_name: immich-kiosk
+    container_name: tv-hub-immich-kiosk
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "3000:3000"
     environment:
-      - TZ=Europe/Paris
+      - TZ=UTC
     volumes:
-      - ./immich-kiosk/config.yaml:/config.yaml:ro
-    extra_hosts:
-      - "photos.timoz.fr:192.168.1.14"
-    networks:
-      - caddy_net
+      # Point this at your own Immich Kiosk config file:
+      # - ./immich-kiosk/config.yaml:/config.yaml:ro
     security_opt:
       - no-new-privileges:true
     logging:
-      driver: journald
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
+  # Optional: AirPlay audio receiver (Shairport Sync) sending audio to the
+  # host HDMI output. Enable with: docker compose --profile airplay up -d
+  # Requires host network mode so the service is discoverable via Bonjour/mDNS.
   tv-airplay:
+    profiles: ["airplay"]
     image: mikebrady/shairport-sync:latest
-    container_name: tv-airplay
+    container_name: tv-hub-airplay
     restart: unless-stopped
     network_mode: host
-    user: "1053:1053"
     entrypoint: ["/usr/local/bin/shairport-sync"]
-    command: ["--service-type=classic", "-p", "5000", "-a", "TV Salon", "-o", "pulseaudio"]
+    command: ["--service-type=classic", "-p", "5000", "-a", "TV Hub", "-o", "pulseaudio"]
     environment:
-      - PULSE_SERVER=unix:/run/user/1053/pulse/native
+      # Adjust the UID to your kiosk user's runtime dir:
+      # - PULSE_SERVER=unix:/run/user/1000/pulse/native
     volumes:
-      - /run/user/1053/pulse:/run/user/1053/pulse
+      # - /run/user/1000/pulse:/run/user/1000/pulse
       - /var/run/dbus:/var/run/dbus:ro
       - /var/run/avahi-daemon:/var/run/avahi-daemon:ro
     security_opt:
       - no-new-privileges:true
     logging:
-      driver: journald
-
-networks:
-  caddy_net:
-    external: true
-    name: caddy_net
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

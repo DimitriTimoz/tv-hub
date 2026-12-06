@@ -1,8 +1,9 @@
-/* Timoz TV — Liquid Glass 10-Foot UI & Spatial Navigation Engine */
+/* TV Hub — Liquid Glass 10-Foot UI & Spatial Navigation Engine */
 (() => {
   'use strict';
 
   const state = {
+    config: null,
     tab: 'home',
     tv: {},
     ha: {},
@@ -21,6 +22,7 @@
       aiLoading: false,
       seerrMode: false,
       seerrData: null,
+      seerrRequest: 0,
       libraryRequest: 0,
     },
     livetv: {
@@ -32,7 +34,7 @@
       loaded: false,
       error: '',
       lastChannelId: null,
-      category: 'Tout',
+      category: 'all',
     },
     gaming: {
       status: null,
@@ -53,7 +55,7 @@
       slideshowTimer: null,
     },
     youtube: {
-      category: 'tendances',
+      category: 'trending',
       query: '',
       searchTerm: '',
       items: [],
@@ -84,7 +86,7 @@
     },
     screensaver: {
       active: false,
-      modes: ['Souvenirs Immich', 'Affiches Cinéma', 'Horloge Ambiante', 'Cheminée'],
+      request: 0,
       slides: [],
       slideIdx: 0,
       timer: null,
@@ -95,6 +97,52 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  const { t, getLang } = window.TV_I18N;
+  const ico = (name, className) => window.ico(
+    name !== 'check' && Object.hasOwn(window.TimozIcons.PATHS, name) ? name : 'tv', className);
+
+  const modules = () => state.config.modules;
+  const haConfig = () => modules().home_assistant ? state.config.home_assistant : {};
+  const audioLabel = () => state.tv.active_audio_label || state.config.app.audio_hdmi_label || t('hdmi');
+  const appModules = {
+    livetv: ['iptv'], cinema: ['jellyfin', 'seerr'], music: ['music'], photos: ['photos'],
+    gaming: ['gaming'], maison: ['home_assistant'], camera: ['camera'], youtube: ['youtube'], airplay: ['airplay'],
+  };
+  const enabledTab = (tab) => tab === 'home' || (Object.hasOwn(appModules, tab) && appModules[tab].some((key) => modules()[key]));
+  const navButtons = () => [...document.querySelectorAll('.nav-pill [data-tab], #nav-tabs [data-tab]')];
+
+  function applyNavigation() {
+    navButtons().forEach((btn) => {
+      btn.hidden = !enabledTab(btn.dataset.tab);
+      btn.style.display = btn.hidden ? 'none' : '';
+    });
+    if (!enabledTab(state.tab)) switchTab(navButtons().find((btn) => !btn.hidden)?.dataset.tab || 'home');
+  }
+
+  function blocked(value) {
+    if (typeof value === 'string') {
+      return (state.config.home_assistant.blocked_entities || []).some((id) => id.trim() && value.toLowerCase().includes(id.trim().toLowerCase()));
+    }
+    return value !== null && typeof value === 'object' && Object.values(value).some(blocked);
+  }
+
+  function allowedEntity(id) {
+    return typeof id === 'string' && /^[a-z_]+\.[a-z0-9_]+$/.test(id) && !blocked(id);
+  }
+
+  function haAction(entityId, service, data = {}) {
+    if (allowedEntity(entityId)) return callHA(entityId.split('.')[0], service, { ...data, entity_id: entityId });
+  }
+
+  function runScript(entityId, data = {}) {
+    if (!entityId) return;
+    const id = entityId.includes('.') ? entityId : `script.${entityId}`;
+    return haAction(id, 'turn_on', Object.keys(data).length ? { variables: data } : {});
+  }
+
+  function setHaEntities(entities) {
+    state.ha = Object.fromEntries(Object.entries(entities || {}).filter(([id]) => allowedEntity(id)));
+  }
 
   function esc(val) {
     return String(val ?? '')
@@ -134,13 +182,13 @@
   }
 
   function haState(entityId, fallback = '—') {
-    const obj = state.ha[entityId];
+    const obj = allowedEntity(entityId) ? state.ha[entityId] : null;
     if (!obj || obj.state === 'unknown' || obj.state === 'unavailable') return fallback;
     return obj.state;
   }
 
   function haAttr(entityId, attr, fallback = null) {
-    const obj = state.ha[entityId];
+    const obj = allowedEntity(entityId) ? state.ha[entityId] : null;
     if (!obj || !obj.attributes) return fallback;
     return obj.attributes[attr] ?? fallback;
   }
@@ -166,6 +214,11 @@
   }
 
   async function callHA(domain, service, service_data) {
+    if (!modules().home_assistant) return;
+    if (blocked([`${domain}.${service}`, service_data])) {
+      showToast(t('protectedEntity'), '', 'red', 4);
+      return;
+    }
     try {
       await apiPost('/api/ha/service', { domain, service, service_data });
     } catch (err) {
@@ -207,105 +260,115 @@
     };
 
     ws.onclose = () => {
+      state.tv.ha_connected = false;
+      setHaEntities({});
+      updateTopbarStatus();
+      if (state.tab === 'maison') renderMaison();
+      if (state.tab === 'home') renderHomeScenesStrip();
+      if (state.ccOpen) renderControlCenter();
       setTimeout(connectWS, 2500);
     };
   }
 
   function handleWsMessage(msg) {
-    const t = msg.type;
-    if (t === 'init') {
+    const type = msg.type;
+    if (type === 'init') {
       state.tv = msg.state || {};
-      state.ha = msg.ha_entities || {};
+      setHaEntities(msg.ha_entities);
+      if (!enabledTab(state.tv.active_app)) pushTvState({ active_app: state.tab });
+      if (state.tab === 'home') renderHomeScenesStrip();
       updateTopbarStatus();
       if (state.ccOpen) renderControlCenter();
       if (state.tab === 'maison') renderMaison();
       if (state.tab === 'camera') renderCamera();
+      if (overlayVisible('pip-overlay') && cameraPrivacyOn()) togglePip(false);
       if (state.tab === 'airplay') renderAirPlay();
       return;
     }
-    if (t === 'tv_state') {
+    if (type === 'tv_state') {
       state.tv = msg.state || {};
       updateTopbarStatus();
       if (state.ccOpen) renderControlCenter();
       if (state.tab === 'airplay') renderAirPlay();
       return;
     }
-    if (t === 'ha_entities') {
-      state.ha = msg.entities || {};
+    if (type === 'ha_entities') {
+      setHaEntities(msg.entities);
       updateTopbarStatus();
       if (state.ccOpen) renderControlCenter();
       if (state.tab === 'maison') renderMaison();
       if (state.tab === 'camera') renderCamera();
+      if (overlayVisible('pip-overlay') && cameraPrivacyOn()) togglePip(false);
       if (state.tab === 'home') renderHomeScenesStrip();
       return;
     }
-    if (t === 'toast') {
+    if (type === 'toast') {
       showToast(msg.title, msg.message, msg.color, msg.duration || 6);
       return;
     }
-    if (t === 'camera_pip') {
-      togglePip(msg.show !== false, msg.duration || 18, msg.title || 'Caméra Salon');
+    if (type === 'camera_pip') {
+      if (modules().camera) togglePip(msg.show !== false, msg.duration ?? 18);
       return;
     }
-    if (t === 'osd_volume') {
+    if (type === 'osd_volume') {
       showVolumeHud(msg.volume, msg.muted);
       return;
     }
-    if (t === 'ai_overlay') {
-      showAiOverlay(msg.state, msg.query, msg.reply);
+    if (type === 'ai_overlay') {
+      if (modules().ai_assistant) showAiOverlay(msg.state, msg.query, msg.reply);
       return;
     }
-    if (t === 'wake') {
+    if (type === 'wake') {
       noteActivity();
       return;
     }
-    if (t === 'launch_app') {
+    if (type === 'launch_app') {
       noteActivity();
       if (msg.app === 'screensaver') {
         if (!state.player.open) startScreensaver(msg.data?.mode);
-      } else {
+      } else if (enabledTab(msg.app || 'home')) {
         switchTab(msg.app || 'home');
       }
       return;
     }
-    if (t === 'play_jellyfin' && msg.item_id) {
+    if (type === 'play_jellyfin' && modules().jellyfin && msg.item_id) {
       noteActivity();
       playJellyfinItem(msg.item_id);
       return;
     }
-    if (t === 'play_iptv' && msg.channel_id) {
+    if (type === 'play_iptv' && modules().iptv && msg.channel_id) {
       noteActivity();
       playChannelById(msg.channel_id);
       return;
     }
-    if (t === 'open_detail' && msg.item_id) {
+    if (type === 'open_detail' && modules().jellyfin && msg.item_id) {
       noteActivity();
       closeAllModals();
       openDetail(msg.item_id);
       return;
     }
-    if (t === 'play_web_video' && msg.video) {
+    if (type === 'play_web_video' && modules().youtube && msg.video) {
       noteActivity();
       playWebVideo(msg.video);
       return;
     }
-    if (t === 'play_audio_stream') {
+    if (type === 'play_audio_stream' && modules().music) {
       noteActivity();
       playRadioStream({
         id: 'ha_stream',
-        name: msg.title || 'Flux Audio',
-        subtitle: msg.subtitle || 'Music Assistant',
+        name: msg.title || t('music.stream'),
+        subtitle: msg.subtitle || t('music.stream'),
         stream_url: msg.stream_url,
         accent: '#2dd4bf',
       });
       return;
     }
-    if (t === 'text_input') {
+    if (type === 'text_input') {
       noteActivity();
       handleRemoteTextInput(msg.text || '');
       return;
     }
-    if (t === 'command') {
+    if (type === 'command') {
       noteActivity();
       handleRemoteCommand(msg.command, msg.data || {});
     }
@@ -316,9 +379,12 @@
       updateKeyboardValue(text);
     } else if (state.tab === 'youtube') {
       submitYoutube(text);
-    } else {
+    } else if (enabledTab('cinema')) {
       if (state.tab !== 'cinema') switchTab('cinema');
       submitCinemaSearch(text);
+    } else if (enabledTab('youtube')) {
+      switchTab('youtube');
+      submitYoutube(text);
     }
   }
 
@@ -436,7 +502,7 @@
       scope.querySelectorAll('[data-focus]').forEach((e) => list.push(e));
     }
     return list.filter((el) => {
-      if (el.disabled) return false;
+      if (el.disabled || el.closest('[hidden]')) return false;
       if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
       const r = el.getBoundingClientRect();
       return r.width > 2 && r.height > 2;
@@ -554,6 +620,7 @@
   }
 
   document.addEventListener('keydown', (e) => {
+    if (!state.config) return;
     noteActivity();
     const activeTag = document.activeElement?.tagName;
     if (state.keyboard && !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape', 'Backspace'].includes(e.key)) return;
@@ -611,38 +678,33 @@
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     $('status-clock').textContent = hhmm;
     $('ss-clock').textContent = hhmm;
-    const days = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-    const months = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
-    $('ss-date').textContent = `${days[now.getDay()]} ${now.getDate()} ${months[now.getMonth()]}`;
+    $('ss-date').textContent = now.toLocaleDateString(getLang(), { weekday: 'long', month: 'long', day: 'numeric' });
   }
 
   function updateTopbarStatus() {
-    const mode = haState('input_select.mode_maison', 'Maison');
+    const { modes } = haConfig();
+    const connected = Boolean(state.tv.ha_connected && state.ws?.readyState === WebSocket.OPEN);
+    const mode = haState(modes?.entity_id, modes?.label || t('ha.title'));
+    $('status-ha-chip').style.display = modules().home_assistant ? '' : 'none';
     $('status-mode-label').textContent = mode;
-    const dot = $('status-ha-dot');
-    dot.style.background = state.tv.ha_connected ? '#22c55e' : '#f59e0b';
+    $('status-ha-dot').style.background = connected ? '#22c55e' : '#f59e0b';
 
-    const tSalon = haState('sensor.thermometre_living_room_temperature', '');
-    const tExt = haAttr('weather.forecast_home', 'temperature', '');
-    const salonTxt = tSalon && tSalon !== '—' ? `Salon ${Number(tSalon).toFixed(1).replace('.', ',')}°` : '';
-    const extTxt = tExt !== '' && tExt !== null ? `Ext ${Math.round(Number(tExt))}°` : '';
-    $('status-temp-label').textContent = [salonTxt, extTxt].filter(Boolean).join(' · ') || 'Climat —';
-    $('ss-meta').textContent = [salonTxt, extTxt, `Mode ${mode}`].filter(Boolean).join(' · ');
-
-    const sink = (state.tv.active_audio_label || 'HDMI').replace('TV Toshiba (HDMI)', 'HDMI').replace('Bluetooth · ', 'BT · ');
-    const vol = state.tv.muted ? 'Muet' : `${state.tv.volume ?? 60}%`;
-    $('status-audio-label').textContent = `${sink} · ${vol}`;
+    const readings = climateReadings(getClimate());
+    $('status-weather-chip').style.display = readings.length ? '' : 'none';
+    $('status-temp-label').textContent = readings.join(' · ');
+    $('ss-meta').textContent = [...readings, ...(modules().home_assistant ? [mode] : [])].join(' · ');
+    $('status-audio-label').textContent = `${audioLabel()} · ${state.tv.muted ? t('muted') : `${state.tv.volume ?? 60}%`}`;
   }
 
   // ---------------------------------------------------------------------------
   // Tabs & Views Router
   // ---------------------------------------------------------------------------
   function switchTab(tab) {
-    if (typeof tab !== 'string' || !$(`view-${tab}`)) return;
+    if (typeof tab !== 'string' || !enabledTab(tab) || !$(`view-${tab}`)) return;
     if (state.keyboard && state.keyboard.target !== tab) closeTvKeyboard();
     if (state.tab !== tab) state.player.request += 1;
     state.tab = tab;
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
+    navButtons().forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
     });
     document.querySelectorAll('.view').forEach((v) => {
@@ -669,19 +731,20 @@
     }
     else if (tab === 'airplay') renderAirPlay();
 
-    const activeNav = Array.from(document.querySelectorAll('.nav-tab')).find((btn) => btn.dataset.tab === tab);
+    const activeNav = navButtons().find((btn) => btn.dataset.tab === tab);
     if (activeNav) setFocus(activeNav);
   }
 
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  navButtons().forEach((btn) => {
+    btn.addEventListener('click', () => { if (state.config) switchTab(btn.dataset.tab); });
   });
-  $('btn-open-cc').addEventListener('click', () => toggleControlCenter());
+  $('btn-open-cc').addEventListener('click', () => { if (state.config) toggleControlCenter(); });
 
   // ---------------------------------------------------------------------------
-  // View 1: Home ("À la une")
+  // View 1: Home
   // ---------------------------------------------------------------------------
   async function loadHome() {
+    if (!modules().jellyfin) return;
     try {
       state.homeData = await apiGet('/api/jellyfin/home');
       startHeroRotation();
@@ -721,23 +784,23 @@
       const isResume = item.position_seconds > 20;
       content.innerHTML = `
         <div class="hero-badges">
-          <span class="badge-glass accent">${item.type === 'Series' ? 'SÉRIE' : 'FILM'}</span>
+          <span class="badge-glass accent">${item.type === 'Series' ? t('cinema.series').toLocaleUpperCase(getLang()) : t('cinema.movie').toLocaleUpperCase(getLang())}</span>
           ${item.year ? `<span class="badge-glass">${esc(item.year)}</span>` : ''}
           ${item.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${esc(item.rating)}</span>` : ''}
           ${item.runtime_minutes ? `<span class="badge-glass">${esc(item.runtime_minutes)} min</span>` : ''}
           ${(item.genres || []).slice(0, 2).map((g) => `<span class="badge-glass">${esc(g)}</span>`).join('')}
         </div>
         <h1 class="hero-title">${esc(item.name)}</h1>
-        <p class="hero-overview">${esc(item.overview || 'Disponible dans votre bibliothèque Jellyfin 1080p.')}</p>
+        <p class="hero-overview">${esc(item.overview || t('home.overview'))}</p>
         <div class="hero-actions">
-          <button class="glass-btn primary" data-focus id="hero-play-btn">${ico('play', 'ico-sm')} ${isResume ? 'Reprendre' : 'Regarder'}</button>
+          <button class="glass-btn primary" data-focus id="hero-play-btn">${ico('play', 'ico-sm')} ${isResume ? t('resume') : t('watch')}</button>
           <button class="glass-btn" data-focus id="hero-info-btn">Infos &amp; Pistes</button>
-          <button class="glass-btn purple" data-focus id="hero-ai-btn">${ico('sparkles', 'ico-sm')} Que regarder ?</button>
+          ${modules().ai_recommender ? `<button class="glass-btn purple" data-focus id="hero-ai-btn">${ico('sparkles', 'ico-sm')} ${t('whatToWatch')}</button>` : ''}
         </div>
       `;
       $('hero-play-btn').onclick = () => playJellyfinItem(item.id);
       $('hero-info-btn').onclick = () => openDetail(item.id);
-      $('hero-ai-btn').onclick = () => { switchTab('cinema'); triggerAiRecommend(); };
+      if ($('hero-ai-btn')) $('hero-ai-btn').onclick = () => { switchTab('cinema'); triggerAiRecommend(); };
       if (focusedId) setFocus($(focusedId));
     }
     document.querySelectorAll('.hero-dot').forEach((d, idx) => d.classList.toggle('active', idx === state.heroIndex));
@@ -760,7 +823,7 @@
         <div class="poster-thumb">
           ${img ? `<img src="${esc(img)}" loading="lazy" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />` : ''}
           <div class="poster-thumb-fallback" style="display:${img ? 'none' : 'flex'}">${esc(item.name)}</div>
-          ${item.played ? '<span class="poster-badge">Vu</span>' : (item.type === 'Series' ? '<span class="poster-badge">Série</span>' : '')}
+          ${item.played ? `<span class="poster-badge">${t('cinema.watched')}</span>` : (item.type === 'Series' ? `<span class="poster-badge">${t('cinema.series')}</span>` : '')}
           ${pct > 1 && pct < 96 ? `<div class="poster-progress"><span style="width:${pct}%"></span></div>` : ''}
         </div>
         <div class="poster-title">${esc(item.name)}</div>
@@ -783,33 +846,43 @@
         <div class="hero-dots">
           ${heroes.map((_, i) => `<span class="hero-dot ${i === state.heroIndex ? 'active' : ''}"></span>`).join('')}
         </div>
-      </div>` : ''}
+      </div>` : `<div class="hero">
+        <div class="hero-bg" style="background-image:radial-gradient(ellipse at 68% 32%, #283143, #11151e 44%, #050507 76%);"></div>
+        <div class="hero-scrim"></div>
+        <div class="hero-content">
+          <h1 class="hero-title">${esc(state.config.app.name || 'TV Hub')}</h1>
+          <div class="hero-actions">
+            ${['livetv', 'youtube', 'cinema', 'music', 'photos'].filter(enabledTab).map((tab) =>
+              `<button class="glass-btn" data-focus data-home-open="${tab}">${t(`nav.${tab}`)}</button>`).join('')}
+          </div>
+        </div>
+      </div>`}
 
       ${resume.length ? `
         <div class="section-block">
           <div class="section-header">
-            <h2 class="section-title">Reprendre &amp; À suivre</h2>
-            <span class="section-sub">${resume.length} ${resume.length > 1 ? 'titres' : 'titre'}</span>
+            <h2 class="section-title">${t('home.continue')}</h2>
+            <span class="section-sub">${t(resume.length > 1 ? 'home.titles' : 'home.oneTitle', { count: resume.length })}</span>
           </div>
           <div class="carousel">${resume.map(renderPosterCard).join('')}</div>
         </div>
       ` : ''}
 
       <div id="home-quick-channels" class="section-block hidden"></div>
-      ${state.homeError ? `<div class="glass-card"><div class="glass-card-title">Bibliothèque Jellyfin indisponible</div><div class="glass-card-sub">${esc(state.homeError)}</div></div>` : ''}
+      ${state.homeError ? `<div class="glass-card"><div class="glass-card-title">${t('home.libraryUnavailable')}</div><div class="glass-card-sub">${esc(state.homeError)}</div></div>` : ''}
 
       ${state.homeData ? `<div class="section-block">
         <div class="section-header">
-          <h2 class="section-title">Films récents</h2>
-          <span class="section-sub">Jellyfin 1080p NVENC</span>
+          <h2 class="section-title">${t('home.recentMovies')}</h2>
+          <span class="section-sub">${esc(state.config.cinema.transcode_label || 'Jellyfin')}</span>
         </div>
         <div class="carousel">${(h.recent_movies || []).map(renderPosterCard).join('')}</div>
       </div>
 
       <div class="section-block">
         <div class="section-header">
-          <h2 class="section-title">Séries récentes</h2>
-          <span class="section-sub">Épisodes &amp; saisons</span>
+          <h2 class="section-title">${t('home.recentSeries')}</h2>
+          <span class="section-sub">${t('home.episodesSeasons')}</span>
         </div>
         <div class="carousel">${(h.recent_series || []).map(renderPosterCard).join('')}</div>
       </div>` : ''}
@@ -825,6 +898,9 @@
       if (channel) setFocus(channel);
     }
 
+    $('view-home').querySelectorAll('[data-home-open]').forEach((button) => {
+      button.onclick = () => switchTab(button.dataset.homeOpen);
+    });
     $('view-home').querySelectorAll('[data-item-id]').forEach((card) => {
       card.onclick = () => openDetail(card.dataset.itemId);
     });
@@ -833,10 +909,10 @@
   function renderHomeQuickChannels() {
     const host = $('home-quick-channels');
     const channels = state.livetv.channels.filter((ch) => ch.stream_url).slice(0, 8);
-    if (!host || !channels.length) return;
+    if (!host || !modules().iptv || !channels.length) return;
     host.classList.remove('hidden');
     host.innerHTML = `
-      <div class="section-header"><h2 class="section-title">TV Direct · Accès rapide</h2></div>
+      <div class="section-header"><h2 class="section-title">${t('home.quickTv')}</h2></div>
       <div class="quick-channels-row">
         ${channels.map((ch) => `
           <button class="home-channel-pill" data-focus data-tvch="${esc(ch.id)}" style="--card-accent:${esc(accentColor(ch.accent))}">
@@ -851,33 +927,25 @@
   function renderHomeScenesStrip() {
     const host = $('home-scenes-strip');
     if (!host) return;
-    const scenes = [
-      { id: 'scene.cinema', label: `${ico('film', 'ico-sm')} Cinéma`, act: () => callHA('script', 'routine_cinema', {}) },
-      { id: 'scene.detente_du_soir', label: `${ico('sofa', 'ico-sm')} Détente`, act: () => callHA('script', 'routine_detente', {}) },
-      { id: 'scene.apero_chaleureux', label: `${ico('wine', 'ico-sm')} Apéro`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.apero_chaleureux' }) },
-      { id: 'scene.aurore_boreale', label: `${ico('sparkles', 'ico-sm')} Aurore`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.aurore_boreale' }) },
-      { id: 'scene.neon', label: `${ico('zap', 'ico-sm')} Néon`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.neon' }) },
-      { id: 'scene.lecture', label: `${ico('book', 'ico-sm')} Lecture`, act: () => callHA('scene', 'turn_on', { entity_id: 'scene.lecture' }) },
-    ];
-    const salonOn = haState('light.lampe', 'off') === 'on';
+    const scenes = configuredEntities('scenes', 'scene', 10, 'film');
+    host.hidden = !scenes.length;
+    if (!scenes.length) return;
     host.innerHTML = `
-      <div class="section-header">
-        <h2 class="section-title">Ambiances Salon · Home Assistant</h2>
-        <span class="section-sub">Lampe Salon : ${salonOn ? 'Allumée' : 'Éteinte'} · Mode ${esc(haState('input_select.mode_maison', 'Maison'))}</span>
-      </div>
+      <div class="section-header"><h2 class="section-title">${t('ha.scenes')}</h2></div>
       <div class="toolbar">
-        ${scenes.map((s, idx) => `<button class="glass-btn" data-focus data-home-scene="${idx}">${s.label}</button>`).join('')}
+        ${scenes.map((scene, index) => `<button class="glass-btn" data-focus data-home-scene="${index}">${ico(scene.icon || 'film', 'ico-sm')} ${esc(entityLabel(scene))}</button>`).join('')}
       </div>
     `;
-    host.querySelectorAll('[data-home-scene]').forEach((b) => {
-      b.onclick = () => scenes[Number(b.dataset.homeScene)].act();
+    host.querySelectorAll('[data-home-scene]').forEach((button) => {
+      button.onclick = () => haAction(scenes[Number(button.dataset.homeScene)].entity_id, 'turn_on');
     });
   }
 
   // ---------------------------------------------------------------------------
-  // View 1B: TV Direct (IPTV FR HLS)
+  // View 1B: Live TV (IPTV HLS)
   // ---------------------------------------------------------------------------
   function loadLiveChannels() {
+    if (!modules().iptv) return Promise.resolve([]);
     const live = state.livetv;
     if (live.loaded) return Promise.resolve(live.channels);
     if (!live.catalogRequest) {
@@ -898,6 +966,7 @@
   }
 
   function loadLiveHealth() {
+    if (!modules().iptv) return;
     const live = state.livetv;
     if (live.healthRequest || Date.now() - live.healthCheckedAt < 60000) return;
     live.healthRequest = apiGet('/api/iptv/health').then((res) => {
@@ -916,9 +985,9 @@
   }
 
   function channelStatusLabel(status) {
-    if (status?.online === false) return 'Flux indisponible au dernier contrôle';
+    if (status?.online === false) return t('live.streamOffline');
     if (status?.online !== true) return '';
-    return Number.isFinite(status.latency_ms) ? `Flux disponible · ${status.latency_ms} ms` : 'Flux disponible';
+    return Number.isFinite(status.latency_ms) ? t('live.streamLatency', { latency: status.latency_ms }) : t('live.streamOnline');
   }
 
   function channelStatusDot(id) {
@@ -944,21 +1013,21 @@
   function renderLiveTv() {
     const live = state.livetv;
     const host = $('view-livetv');
-    const cats = ['Tout', ...[...new Set(live.channels.map((ch) => ch.category).filter(Boolean))]
-      .filter((cat) => cat !== 'Tout').sort((a, b) => a.localeCompare(b, 'fr'))];
-    const filtered = live.category === 'Tout' ? live.channels : live.channels.filter((ch) => ch.category === live.category);
+    const cats = ['all', ...[...new Set(live.channels.map((ch) => ch.category).filter(Boolean))]
+      .filter((cat) => cat !== 'Tout' && cat !== 'all').sort((a, b) => a.localeCompare(b, getLang()))];
+    const filtered = live.category === 'all' ? live.channels : live.channels.filter((ch) => ch.category === live.category);
     const focusCategory = host.contains(state.focusedEl) && state.focusedEl.dataset.tvcat;
 
     host.innerHTML = `
       <div class="toolbar">
         ${cats.map((cat) => `
-          <button class="glass-btn sm ${live.category === cat ? 'active' : ''}" data-focus data-tvcat="${esc(cat)}" aria-pressed="${live.category === cat}">${esc(cat)}</button>
+          <button class="glass-btn sm ${live.category === cat ? 'active' : ''}" data-focus data-tvcat="${esc(cat)}" aria-pressed="${live.category === cat}">${cat === 'all' ? t('all') : esc(cat)}</button>
         `).join('')}
       </div>
       <div class="grid-4" style="grid-template-columns: repeat(5, minmax(0, 1fr));">
         ${filtered.map((ch) => `
           <button class="radio-card" data-focus data-tvch="${esc(ch.id)}" style="--card-accent:${esc(accentColor(ch.accent))}; min-height:160px;">
-            <span class="radio-badge">DIRECT${ch.quality ? ` · ${esc(ch.quality)}` : ''} ${channelStatusDot(ch.id)}</span>
+            <span class="radio-badge">${t('live').toLocaleUpperCase(getLang())}${ch.quality ? ` · ${esc(ch.quality)}` : ''} ${channelStatusDot(ch.id)}</span>
             ${channelMonogram(ch)}
             <div>
               <div class="glass-card-title" style="font-size:21px;">${esc(ch.name)}</div>
@@ -966,8 +1035,8 @@
             </div>
           </button>
         `).join('') || `<div class="glass-card" style="grid-column:1/-1;" role="status">${live.error
-          ? `Chaînes indisponibles · ${esc(live.error)} <button id="live-reload" class="glass-btn sm" data-focus>Réessayer</button>`
-          : live.loaded ? 'Aucune chaîne disponible.' : 'Chargement des chaînes…'}</div>`}
+          ? `${t('live.unavailable')} · ${esc(live.error)} <button id="live-reload" class="glass-btn sm" data-focus>${t('retry')}</button>`
+          : live.loaded ? t('live.noChannels') : t('live.loading')}</div>`}
       </div>
     `;
     host.querySelectorAll('[data-tvcat]').forEach((b) => {
@@ -988,13 +1057,14 @@
   }
 
   async function playChannelById(channelId) {
+    if (!modules().iptv) return;
     const request = ++state.player.request;
     const live = state.livetv;
     const channels = live.loaded ? live.channels : await loadLiveChannels();
     if (request !== state.player.request) return;
     const ch = channels.find((entry) => String(entry.id) === String(channelId));
     if (!ch?.stream_url) {
-      showToast('TV Direct', 'Chaîne indisponible', 'amber', 4);
+      showToast(t('nav.livetv'), t('live.channelUnavailable'), 'amber', 4);
       return;
     }
 
@@ -1005,7 +1075,7 @@
       item: {
         id: `iptv_${ch.id}`,
         name: ch.name,
-        series_name: ch.category ? `TV Direct · ${ch.category}` : 'TV Direct',
+        series_name: ch.category ? `${t('nav.livetv')} · ${ch.category}` : t('nav.livetv'),
         poster_url: '',
         backdrop_url: '',
         runtime_seconds: 0,
@@ -1024,6 +1094,7 @@
   }
 
   async function zapChannel(delta) {
+    if (!modules().iptv) return;
     const live = state.livetv;
     const request = ++state.player.request;
     loadLiveHealth();
@@ -1040,7 +1111,7 @@
         return playChannelById(ch.id);
       }
     }
-    showToast('TV Direct', 'Aucune autre chaîne disponible', 'amber', 4);
+    showToast(t('nav.livetv'), t('live.noOtherChannel'), 'amber', 4);
   }
 
   function toggleZapDrawer(force) {
@@ -1059,8 +1130,8 @@
     }
     const current = state.player.session.channel_id;
     drawer.innerHTML = `
-      <div class="section-header"><h2 class="section-title">Chaînes en direct</h2>
-        <button id="zap-close" class="glass-btn sm" data-focus>${ico('x', 'ico-sm')} Fermer</button>
+      <div class="section-header"><h2 class="section-title">${t('live.channels')}</h2>
+        <button id="zap-close" class="glass-btn sm" data-focus>${ico('x', 'ico-sm')} ${t('close')}</button>
       </div>
       <div class="zap-list">
         ${state.livetv.channels.map((ch) => `
@@ -1077,20 +1148,30 @@
   }
 
   // ---------------------------------------------------------------------------
-  // View 2: Cinéma (Jellyfin Library + Search + AI Picker + Seerr Discover)
+  // View 2: Cinema (Jellyfin Library + Search + AI Picker + Seerr Discover)
   // ---------------------------------------------------------------------------
   async function loadSeerrDiscover() {
-    state.cinema.seerrMode = true;
+    if (!modules().seerr) return;
+    const cinema = state.cinema;
+    const request = ++cinema.seerrRequest;
+    cinema.seerrMode = true;
+    cinema.seerrData = null;
     drawCinemaView();
+    let result;
     try {
-      state.cinema.seerrData = await apiGet(`/api/seerr/discover?q=${encodeURIComponent(state.cinema.query || '')}`);
+      result = await apiGet(`/api/seerr/discover?q=${encodeURIComponent(cinema.query)}`);
     } catch (err) {
-      state.cinema.seerrData = { online: false, error: err.message, items: [] };
+      result = { online: false, error: err.message, items: [] };
     }
-    drawCinemaView();
+    if (request === cinema.seerrRequest && cinema.seerrMode) {
+      cinema.seerrData = result;
+      drawCinemaView();
+    }
   }
 
   async function renderCinema() {
+    if (!modules().jellyfin || state.cinema.seerrMode) return loadSeerrDiscover();
+    drawCinemaView();
     if (!state.cinema.genres.length) {
       apiGet('/api/jellyfin/genres').then((r) => {
         state.cinema.genres = r.genres || [];
@@ -1099,12 +1180,11 @@
     }
     if (!state.cinema.items.length && !state.cinema.query) {
       await loadCinemaLibrary();
-    } else {
-      drawCinemaView();
     }
   }
 
   async function loadCinemaLibrary() {
+    if (!modules().jellyfin) return;
     const c = state.cinema;
     const request = ++c.libraryRequest;
     const qs = new URLSearchParams({
@@ -1120,24 +1200,26 @@
       c.items = res.items || [];
       drawCinemaView();
     } catch (err) {
-      if (request === c.libraryRequest && state.tab === 'cinema') showToast('Cinéma', err.message, 'red', 4);
+      if (request === c.libraryRequest && state.tab === 'cinema') showToast(t('nav.cinema'), err.message, 'red', 4);
     }
   }
 
   function submitCinemaSearch(query) {
     state.cinema.query = query.trim();
     if ($('cinema-search-input')) $('cinema-search-input').value = state.cinema.query;
-    if (state.cinema.seerrMode) loadSeerrDiscover();
+    if (state.cinema.seerrMode || !modules().jellyfin) loadSeerrDiscover();
     else loadCinemaLibrary();
   }
 
   async function triggerAiRecommend() {
+    if (!modules().jellyfin || !modules().ai_recommender) return;
+    state.cinema.seerrMode = false;
     state.cinema.aiLoading = true;
     drawCinemaView();
     try {
       state.cinema.aiPicks = await apiPost('/api/jellyfin/recommend', { mood: state.cinema.query || '' });
     } catch (err) {
-      showToast('Recommandation IA', err.message, 'red', 4);
+      showToast(t('cinema.recommendation'), err.message, 'red', 4);
     } finally {
       state.cinema.aiLoading = false;
       drawCinemaView();
@@ -1147,31 +1229,32 @@
   function drawCinemaView() {
     const c = state.cinema;
     const view = $('view-cinema');
+    const seerrUrl = state.config.cinema.seerr_url;
     const keyboardFocused = state.focusedEl?.id === 'cinema-kbd-btn';
     const filters = [
-      { label: 'Tout', type: 'All', mode: 'all' },
-      { label: 'Films', type: 'Movie', mode: 'all' },
-      { label: 'Séries', type: 'Series', mode: 'all' },
-      { label: 'Reprendre', type: 'All', mode: 'resume' },
-      { label: 'Mieux notés', type: 'All', mode: 'top' },
-      { label: 'Non vus', type: 'All', mode: 'unwatched' },
+      { label: t('all'), type: 'All', mode: 'all' },
+      { label: t('cinema.movies'), type: 'Movie', mode: 'all' },
+      { label: t('cinema.shows'), type: 'Series', mode: 'all' },
+      { label: t('resume'), type: 'All', mode: 'resume' },
+      { label: t('cinema.topRated'), type: 'All', mode: 'top' },
+      { label: t('cinema.unwatched'), type: 'All', mode: 'unwatched' },
     ];
 
     view.innerHTML = `
       <div class="toolbar">
-        ${filters.map((f, idx) => {
+        ${(modules().jellyfin ? filters : []).map((f, idx) => {
           const active = !c.seerrMode && c.mediaType === f.type && c.filterMode === f.mode && !c.genre;
           return `<button class="glass-btn sm ${active ? 'active' : ''}" data-focus data-cfilter="${idx}">${f.label}</button>`;
         }).join('')}
-        <button id="cinema-seerr-btn" class="glass-btn sm ${c.seerrMode ? 'teal' : ''}" data-focus>${ico('globe', 'ico-sm')} Découvrir (Seerr)</button>
-        <input id="cinema-search-input" class="search-input" data-focus type="text" placeholder="Rechercher un film ou une série…" value="${esc(c.query)}" />
-        <button id="cinema-kbd-btn" class="glass-btn sm" data-focus>${ico('keyboard', 'ico-sm')} Clavier TV</button>
-        <button id="cinema-ai-btn" class="glass-btn sm purple" data-focus>${c.aiLoading ? `${ico('loader', 'ico-sm ico-spin')} Qwen3.5 réfléchit…` : `${ico('sparkles', 'ico-sm')} Que regarder ? (IA)`}</button>
+        ${modules().seerr ? `<button id="cinema-seerr-btn" class="glass-btn sm ${c.seerrMode ? 'teal' : ''}" data-focus>${ico('globe', 'ico-sm')} ${t('seerr.discover')}</button>` : ''}
+        <input id="cinema-search-input" class="search-input" data-focus type="text" placeholder="${t('cinema.search')}" value="${esc(c.query)}" />
+        <button id="cinema-kbd-btn" class="glass-btn sm" data-focus>${ico('keyboard', 'ico-sm')} ${t('keyboard.title')}</button>
+        ${modules().jellyfin && modules().ai_recommender ? `<button id="cinema-ai-btn" class="glass-btn sm purple" data-focus>${c.aiLoading ? `${ico('loader', 'ico-sm ico-spin')} ${t('thinking')}` : `${ico('sparkles', 'ico-sm')} ${t('whatToWatch')}`}</button>` : ''}
       </div>
 
       ${!c.seerrMode && c.genres.length ? `
         <div class="carousel" style="padding-top:2px; padding-bottom:6px; gap:10px;">
-          <button class="glass-btn sm ${!c.genre ? 'teal' : ''}" data-focus data-cgenre="">Tous genres</button>
+          <button class="glass-btn sm ${!c.genre ? 'teal' : ''}" data-focus data-cgenre="">${t('cinema.allGenres')}</button>
           ${c.genres.slice(0, 16).map((g) => `
             <button class="glass-btn sm ${c.genre === g ? 'teal' : ''}" data-focus data-cgenre="${esc(g)}">${esc(g)}</button>
           `).join('')}
@@ -1181,14 +1264,14 @@
       ${c.seerrMode ? `
         <div class="section-block">
           <div class="section-header">
-            <h2 class="section-title">${ico('globe')} Découvrir &amp; Demander · Seerr</h2>
-            <span class="section-sub">${c.seerrData?.initialized ? 'Connecté à seerr.timoz.fr' : 'Configurer sur https://seerr.timoz.fr'}</span>
+            <h2 class="section-title">${ico('globe')} ${t('seerr.discoverRequest')}</h2>
+            <span class="section-sub">${esc(seerrUrl || 'Seerr')}</span>
           </div>
-          ${!c.seerrData ? '<div class="glass-card">Chargement Seerr…</div>' : (
+          ${!c.seerrData ? `<div class="glass-card">${t('seerr.loading')}</div>` : (
             !c.seerrData.initialized ? `
               <div class="glass-card">
-                <div class="glass-card-title">Seerr est en ligne sur https://seerr.timoz.fr</div>
-                <div class="glass-card-sub">Connectez-vous une première fois avec votre compte Jellyfin sur https://seerr.timoz.fr pour activer les demandes automatiques vers Radarr &amp; Sonarr.</div>
+                <div class="glass-card-title">${t('seerr.setup')}</div>
+                <div class="glass-card-sub">${esc(c.seerrData.error || t('seerr.instructions'))}</div>
               </div>
             ` : `
               <div class="grid-posters">
@@ -1196,7 +1279,7 @@
                   <button class="poster-card" data-focus data-seerr-id="${esc(s.id)}" data-seerr-type="${esc(s.media_type)}" data-seerr-title="${esc(s.title)}">
                     <div class="poster-thumb">
                       ${s.poster_url ? `<img src="${esc(s.poster_url)}" loading="lazy" alt="" />` : ''}
-                      <span class="poster-badge">${s.status >= 4 ? 'Dispo' : (s.status >= 2 ? 'Demandé' : 'Demander')}</span>
+                      <span class="poster-badge">${s.status >= 4 ? t('seerr.available') : (s.status >= 2 ? t('seerr.requested') : t('seerr.request'))}</span>
                     </div>
                     <div class="poster-title">${esc(s.title)}</div>
                     <div class="poster-meta"><span>${esc(s.year)}</span> ${s.rating ? `<span>·</span><span class="meta-rating">${ico('star', 'ico-star')} ${esc(s.rating)}</span>` : ''}</div>
@@ -1208,11 +1291,11 @@
         </div>
       ` : ''}
 
-      ${!c.seerrMode && c.aiPicks && c.aiPicks.picks?.length ? `
+      ${modules().ai_recommender && !c.seerrMode && c.aiPicks && c.aiPicks.picks?.length ? `
         <div class="section-block">
           <div class="section-header">
-            <h2 class="section-title">${ico('sparkles')} Suggestions Qwen3.5 pour ce soir</h2>
-            <span class="section-sub">Sélection locale dans votre catalogue Jellyfin</span>
+            <h2 class="section-title">${ico('sparkles')} ${t('cinema.suggestions')}</h2>
+            <span class="section-sub">${t('cinema.selection')}</span>
           </div>
           <div class="grid-3">
             ${c.aiPicks.picks.map((p) => `
@@ -1229,9 +1312,12 @@
         </div>
       ` : ''}
 
-      ${!c.seerrMode ? `
-        <div class="grid-posters">
-          ${c.items.map(renderPosterCard).join('')}
+      ${modules().jellyfin && !c.seerrMode ? `
+        <div class="section-block">
+          <div class="section-header"><h2 class="section-title">${t('library')}</h2>
+            <span class="section-sub">${esc(state.config.cinema.transcode_label || 'Jellyfin')}</span>
+          </div>
+          <div class="grid-posters">${c.items.map(renderPosterCard).join('')}</div>
         </div>
       ` : ''}
     `;
@@ -1246,12 +1332,12 @@
         loadCinemaLibrary();
       };
     });
-    $('cinema-seerr-btn').onclick = () => loadSeerrDiscover();
+    if ($('cinema-seerr-btn')) $('cinema-seerr-btn').onclick = () => loadSeerrDiscover();
     $('view-cinema').querySelectorAll('[data-seerr-id]').forEach((b) => {
       b.onclick = async () => {
         try {
           await apiPost('/api/seerr/request', { media_type: b.dataset.seerrType, tmdb_id: Number(b.dataset.seerrId) });
-          showToast('Seerr', `Demande envoyée : ${b.dataset.seerrTitle}`, 'teal', 5);
+          showToast('Seerr', t('seerr.sent', { title: b.dataset.seerrTitle }), 'teal', 5);
           loadSeerrDiscover();
         } catch (err) {
           showToast('Seerr', err.message, 'amber', 4);
@@ -1264,7 +1350,7 @@
         loadCinemaLibrary();
       };
     });
-    $('cinema-ai-btn').onclick = () => triggerAiRecommend();
+    if ($('cinema-ai-btn')) $('cinema-ai-btn').onclick = () => triggerAiRecommend();
     $('cinema-kbd-btn').onclick = () => openTvKeyboard('cinema');
     if (keyboardFocused && getFocusScope() === document && state.tab === 'cinema') setFocus($('cinema-kbd-btn'));
     const inp = $('cinema-search-input');
@@ -1283,11 +1369,12 @@
   // Item Detail Modal + Seasons/Episodes
   // ---------------------------------------------------------------------------
   async function openDetail(itemId) {
+    if (!modules().jellyfin) return;
     const request = ++state.detailRequest;
     state.detailOpen = true;
     const modal = $('detail-modal');
     modal.classList.remove('hidden');
-    modal.innerHTML = `<div class="glass-card">Chargement…</div>`;
+    modal.innerHTML = `<div class="glass-card">${t('loading')}</div>`;
     try {
       const item = await apiGet(`/api/jellyfin/item/${encodeURIComponent(itemId)}`);
       if (request !== state.detailRequest) return;
@@ -1296,7 +1383,7 @@
       ensureFocus();
     } catch (err) {
       if (request !== state.detailRequest) return;
-      modal.innerHTML = `<div class="glass-card"><div class="glass-card-title">Erreur</div><div class="glass-card-sub">${esc(err.message)}</div><button class="glass-btn" data-focus id="detail-close-err">Fermer</button></div>`;
+      modal.innerHTML = `<div class="glass-card"><div class="glass-card-title">${t('error')}</div><div class="glass-card-sub">${esc(err.message)}</div><button class="glass-btn" data-focus id="detail-close-err">${t('close')}</button></div>`;
       $('detail-close-err').onclick = closeDetail;
       ensureFocus();
     }
@@ -1315,11 +1402,11 @@
     const playTarget = d.recommended_episode ? d.recommended_episode.id : d.id;
     const resumeHtml = d.recommended_episode
       ? `${ico('play', 'ico-sm')} ${esc(`S${String(d.recommended_episode.season_number || 1).padStart(2, '0')}E${String(d.recommended_episode.episode_number || 1).padStart(2, '0')} · ${d.recommended_episode.name}`)}`
-      : (d.position_seconds > 20 ? `${ico('play', 'ico-sm')} ${esc(`Reprendre (${fmtDur(d.position_seconds)})`)}` : `${ico('play', 'ico-sm')} Regarder`);
+      : (d.position_seconds > 20 ? `${ico('play', 'ico-sm')} ${esc(t('cinema.resumeAt', { time: fmtDur(d.position_seconds) }))}` : `${ico('play', 'ico-sm')} ${t('watch')}`);
 
     const seasonsHtml = (d.seasons || []).map((s) => `
       <div class="section-block">
-        <div class="section-header"><h3 class="section-title">${esc(s.name)}</h3><span class="section-sub">${s.episodes.length} épisodes</span></div>
+        <div class="section-header"><h3 class="section-title">${esc(s.name)}</h3><span class="section-sub">${t('cinema.episodeCount', { count: s.episodes.length })}</span></div>
         <div class="carousel">
           ${s.episodes.map((ep) => `
             <button class="landscape-card" data-focus data-ep-play="${esc(ep.id)}">
@@ -1338,10 +1425,10 @@
 
     $('detail-modal').innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <button class="glass-btn" data-focus id="detail-back">${ico('arrow-left', 'ico-sm')} Retour</button>
+        <button class="glass-btn" data-focus id="detail-back">${ico('arrow-left', 'ico-sm')} ${t('back')}</button>
         <div style="display:flex; gap:10px;">
           ${(d.audio_tracks || []).slice(0, 2).map((a) => `<span class="badge-glass">${ico('volume-2', 'ico-sm')} ${esc(a.title)}</span>`).join('')}
-          ${(d.subtitle_tracks || []).length ? `<span class="badge-glass">${ico('captions', 'ico-sm')} ${d.subtitle_tracks.length} sous-titres</span>` : ''}
+          ${(d.subtitle_tracks || []).length ? `<span class="badge-glass">${ico('captions', 'ico-sm')} ${t('cinema.subCount', { count: d.subtitle_tracks.length })}</span>` : ''}
         </div>
       </div>
 
@@ -1349,7 +1436,7 @@
         <img class="detail-poster" src="${esc(d.poster_url || d.backdrop_url)}" alt="" />
         <div style="display:flex; flex-direction:column; gap:14px; position:relative; z-index:2;">
           <div class="hero-badges">
-            <span class="badge-glass accent">${d.type === 'Series' ? 'SÉRIE' : 'FILM'}</span>
+            <span class="badge-glass accent">${d.type === 'Series' ? t('cinema.series').toLocaleUpperCase(getLang()) : t('cinema.movie').toLocaleUpperCase(getLang())}</span>
             ${d.year ? `<span class="badge-glass">${esc(d.year)}</span>` : ''}
             ${d.rating ? `<span class="badge-glass">${ico('star', 'ico-star')} ${esc(d.rating)}</span>` : ''}
             ${d.runtime_minutes ? `<span class="badge-glass">${esc(d.runtime_minutes)} min</span>` : ''}
@@ -1357,10 +1444,9 @@
           </div>
           <h1 class="hero-title" style="font-size:44px;">${esc(d.name)}</h1>
           <p class="hero-overview" style="-webkit-line-clamp:5;">${esc(d.overview || '')}</p>
-          ${d.people?.length ? `<div class="poster-meta" style="font-size:15px;">Avec : ${d.people.slice(0, 5).map((p) => esc(p.name)).join(' · ')}</div>` : ''}
+          ${d.people?.length ? `<div class="poster-meta" style="font-size:15px;">${t('cinema.cast')} · ${d.people.slice(0, 5).map((p) => esc(p.name)).join(' · ')}</div>` : ''}
           <div class="hero-actions">
             <button class="glass-btn primary" data-focus id="detail-play">${resumeHtml}</button>
-            <button class="glass-btn teal" data-focus id="detail-play-cinema">${ico('film', 'ico-sm')} Soirée Cinéma (Lumières + Film)</button>
           </div>
         </div>
       </div>
@@ -1369,7 +1455,7 @@
 
       ${d.similar?.length ? `
         <div class="section-block">
-          <div class="section-header"><h3 class="section-title">Titres similaires</h3></div>
+          <div class="section-header"><h3 class="section-title">${t('cinema.similar')}</h3></div>
           <div class="carousel">${d.similar.map(renderPosterCard).join('')}</div>
         </div>
       ` : ''}
@@ -1377,10 +1463,6 @@
 
     $('detail-back').onclick = closeDetail;
     $('detail-play').onclick = () => playJellyfinItem(playTarget);
-    $('detail-play-cinema').onclick = () => {
-      callHA('script', 'routine_cinema', {});
-      playJellyfinItem(playTarget);
-    };
     $('detail-modal').querySelectorAll('[data-ep-play]').forEach((b) => {
       b.onclick = () => playJellyfinItem(b.dataset.epPlay);
     });
@@ -1418,6 +1500,7 @@
   }
 
   async function playJellyfinItem(itemId, audioIndex = null, subtitleIndex = null, resumeAt = null) {
+    if (!modules().jellyfin) return;
     const request = ++state.player.request;
     stopAudioStream();
     try {
@@ -1427,7 +1510,7 @@
       const session = await apiGet(`/api/jellyfin/play/${encodeURIComponent(itemId)}?${qs.toString()}`);
       if (request === state.player.request) startPlayerWithSession(session, resumeAt);
     } catch (err) {
-      if (request === state.player.request) showToast('Lecture impossible', err.message, 'red', 5);
+      if (request === state.player.request) showToast(t('player.failed'), err.message, 'red', 5);
     }
   }
 
@@ -1437,7 +1520,7 @@
     const session = {
       item: {
         id: video.id || 'web',
-        name: video.title || 'Vidéo Web',
+        name: video.title || t('player.webVideo'),
         series_name: video.channel || 'YouTube',
         poster_url: video.thumbnail || '',
         backdrop_url: video.thumbnail || '',
@@ -1470,7 +1553,7 @@
     }).catch(() => {});
   }
 
-  function setPlayerBuffering(show, label = 'Chargement du flux…') {
+  function setPlayerBuffering(show, label = t('player.buffering')) {
     $('player-buffering')?.classList.toggle('hidden', !show);
     if (show && $('player-buffering-label')) $('player-buffering-label').textContent = label;
   }
@@ -1536,26 +1619,26 @@
 
     const card = $('player-error-card');
     if (!card) {
-      showToast('Lecture impossible', message, 'red', 5);
+      showToast(t('player.failed'), message, 'red', 5);
       wakePlayerOsd();
       return;
     }
     card.innerHTML = `
       ${ico('alert-circle')}
-      <h2>Lecture impossible</h2>
+      <h2>${t('player.failed')}</h2>
       <p role="status">${esc(message)}</p>
       <div class="error-actions">
-        <button id="player-error-retry" class="glass-btn primary" data-focus>${ico('refresh', 'ico-sm')} Réessayer</button>
-        ${session.is_live ? '<button id="player-error-next" class="glass-btn" data-focus>Chaîne suivante</button>' : ''}
-        ${session.embed_url ? '<button id="player-error-embed" class="glass-btn" data-focus>Lecteur intégré</button>' : ''}
-        <button id="player-error-back" class="glass-btn" data-focus>Retour</button>
+        <button id="player-error-retry" class="glass-btn primary" data-focus>${ico('refresh', 'ico-sm')} ${t('retry')}</button>
+        ${session.is_live ? `<button id="player-error-next" class="glass-btn" data-focus>${t('live.nextChannel')}</button>` : ''}
+        ${session.embed_url ? `<button id="player-error-embed" class="glass-btn" data-focus>${t('player.embed')}</button>` : ''}
+        <button id="player-error-back" class="glass-btn" data-focus>${t('back')}</button>
       </div>
     `;
     $('player-error-retry').onclick = () => startPlayerWithSession(session, position);
     $('player-error-back').onclick = () => closePlayer();
     if ($('player-error-next')) $('player-error-next').onclick = () => zapChannel(1);
     if ($('player-error-embed')) $('player-error-embed').onclick = () => {
-      if (!enterEmbeddedPlayer(session)) showToast('YouTube', 'Lecteur intégré indisponible', 'amber', 4);
+      if (!enterEmbeddedPlayer(session)) showToast('YouTube', t('player.embedUnavailable'), 'amber', 4);
     };
     card.classList.remove('hidden');
     wakePlayerOsd();
@@ -1589,19 +1672,19 @@
     }
 
     const item = session.item;
-    $('osd-title').textContent = item.name || 'Lecture';
+    $('osd-title').textContent = item.name || t('player.playback');
     $('osd-subtitle').textContent = item.series_name
       ? `${item.series_name}${item.season_number ? ` · S${String(item.season_number).padStart(2, '0')}E${String(item.episode_number || 1).padStart(2, '0')}` : ''}`
-      : (item.year ? `${item.year}` : 'Timoz TV');
+      : (item.year ? `${item.year}` : document.title);
 
     const video = $('tv-video');
     video.querySelectorAll('track').forEach((t) => t.remove());
     const startPos = resumeOverride ?? (item.position_seconds > 12 ? item.position_seconds : 0);
-    $('osd-playpause').textContent = 'Lire';
+    $('osd-playpause').textContent = t('play');
     updatePlayerTimeline(session, startPos, item.runtime_seconds || 0);
 
     if (startPos > 15 && resumeOverride === null) {
-      showToast('Reprise de lecture', `À ${fmtDur(startPos)}`, 'teal', 4);
+      showToast(t('player.resumed'), t('player.at', { time: fmtDur(startPos) }), 'teal', 4);
     }
     if (previous !== session) reportJellyfinProgress(session, startPos, false, 'start');
     pushTvState({
@@ -1625,7 +1708,7 @@
     let source;
     try { source = new URL(srcUrl, window.location.href); } catch (_) {}
     if (!srcUrl || !source || !['http:', 'https:'].includes(source.protocol)) {
-      showPlayerError(session, 'Aucun flux vidéo disponible.', startPos);
+      showPlayerError(session, t('player.noStream'), startPos);
       return;
     }
     const isSameOrigin = (String(srcUrl).startsWith('/') || srcUrl.startsWith(window.location.origin))
@@ -1662,7 +1745,7 @@
     }
     video.addEventListener('error', () => {
       if (video.error && !enterEmbeddedPlayer(session)) {
-        showPlayerError(session, 'Le flux vidéo a été interrompu ou ne peut pas être décodé.', startPos);
+        showPlayerError(session, t('player.interrupted'), startPos);
       }
     }, options);
     setPlayerBuffering(true);
@@ -1695,21 +1778,21 @@
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           if (networkRetries < 3) {
             networkRetries += 1;
-            setPlayerBuffering(true, 'Reconnexion au flux…');
+            setPlayerBuffering(true, t('player.reconnecting'));
             // startLoad restarts the stream controllers after a manifest has been loaded.
             if (!manifestParsed) hls.loadSource(srcUrl);
             hls.startLoad();
           } else {
-            showPlayerError(session, 'Le flux ne répond plus.', startPos);
+            showPlayerError(session, t('player.noResponse'), startPos);
           }
           return;
         }
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
           mediaRetries += 1;
-          setPlayerBuffering(true, 'Reprise de la lecture…');
+          setPlayerBuffering(true, t('player.resuming'));
           hls.recoverMediaError();
         } else if (!enterEmbeddedPlayer(session)) {
-          showPlayerError(session, 'Le flux vidéo ne peut pas être décodé.', startPos);
+          showPlayerError(session, t('player.decode'), startPos);
         }
       });
       hls.loadSource(srcUrl);
@@ -1747,8 +1830,8 @@
     pushTvState({
       playback_state: 'idle',
       source_type: state.tab,
-      title: 'Timoz TV',
-      subtitle: 'Prêt',
+      title: document.title,
+      subtitle: t('ready'),
       position: 0,
       duration: 0,
     }, { ended_naturally: endedNaturally });
@@ -1784,7 +1867,7 @@
     $('osd-progress-fill').style.width = `${duration > 0 ? Math.min(100, (current / duration) * 100) : 0}%`;
     $('osd-time-cur').textContent = fmtDur(current);
     $('osd-time-rem').textContent = duration > 0 ? `-${fmtDur(remaining)}` : '';
-    $('osd-end-time').textContent = duration > 0 ? `Se termine à ${fmtEndTime(remaining)}` : '';
+    $('osd-end-time').textContent = duration > 0 ? t('player.endTime', { time: fmtEndTime(remaining) }) : '';
   }
 
   function initPlayerEvents() {
@@ -1794,7 +1877,6 @@
     $('osd-playpause').onclick = togglePlayPause;
     $('osd-rew').onclick = () => { video.currentTime = Math.max(0, video.currentTime - 10); wakePlayerOsd(); };
     $('osd-fwd').onclick = () => { video.currentTime = Math.min(video.duration || 99999, video.currentTime + 10); wakePlayerOsd(); };
-    $('osd-cinema-btn').onclick = () => callHA('script', 'routine_cinema', {});
     $('osd-audio-btn').onclick = () => openTrackPicker('audio');
     $('osd-subs-btn').onclick = () => openTrackPicker('subs');
     const zap = $('osd-zap-btn');
@@ -1839,12 +1921,12 @@
 
     video.addEventListener('play', () => {
       if (!state.player.mediaEvents || video.paused) return;
-      $('osd-playpause').textContent = 'Pause';
+      $('osd-playpause').textContent = t('pause');
       pushTvState({ playback_state: 'playing', position: video.currentTime || 0 });
     });
     video.addEventListener('pause', () => {
       if (!state.player.mediaEvents || !video.paused || video.readyState < 1) return;
-      $('osd-playpause').textContent = 'Lire';
+      $('osd-playpause').textContent = t('play');
       pushTvState({ playback_state: 'paused', position: video.currentTime || 0 });
       reportJellyfinProgress(state.player.session, video.currentTime || 0, true, 'progress');
     });
@@ -1870,11 +1952,11 @@
         const card = $('next-ep-card');
         card.classList.remove('hidden');
         card.innerHTML = `
-          <div style="font-size:12px; color:var(--accent-teal); font-weight:700; text-transform:uppercase;">Épisode suivant</div>
+          <div style="font-size:12px; color:var(--accent-teal); font-weight:700; text-transform:uppercase;">${t('player.nextEpisode')}</div>
           <div style="font-size:18px; font-weight:700; margin:6px 0;">${esc(nextEp.name)}</div>
           <div style="display:flex; gap:10px; margin-top:12px;">
-            <button class="glass-btn primary sm" data-focus id="next-ep-go">Lancer maintenant</button>
-            <button class="glass-btn sm" data-focus id="next-ep-dismiss">Masquer</button>
+            <button class="glass-btn primary sm" data-focus id="next-ep-go">${t('launchNow')}</button>
+            <button class="glass-btn sm" data-focus id="next-ep-dismiss">${t('dismiss')}</button>
           </div>
         `;
         $('next-ep-go').onclick = () => playJellyfinItem(nextEp.id);
@@ -1887,14 +1969,14 @@
         const hit = sb.find((seg) => cur >= seg.start && cur < seg.end - 0.6);
         if (hit) {
           video.currentTime = hit.end;
-          showToast('SponsorBlock', `Segment sauté (${hit.category})`, 'purple', 3);
+          showToast('SponsorBlock', t('player.sponsorSkipped', { category: hit.category }), 'purple', 3);
         }
       }
 
       // Ambilight Hue sampler
       if (state.tv.ambilight_hue && !video.paused && now - state.player.lastAmbilightAt > 3500) {
         state.player.lastAmbilightAt = now;
-        sampleAmbilight(video);
+        sampleVideoAmbilight(video);
       }
     });
 
@@ -1920,11 +2002,11 @@
     if (kind === 'audio') {
       const tracks = s.audio_tracks || [];
       picker.innerHTML = `
-        <div class="cc-section-title">Pistes Audio</div>
+        <div class="cc-section-title">${t('player.audioTracks')}</div>
         ${tracks.length ? tracks.map((t) => `
           <button class="glass-btn sm ${t.index === s.audio_index ? 'primary' : ''}" data-focus data-pick-audio="${esc(t.index)}">${esc(t.title)}</button>
-        `).join('') : '<div class="glass-card-sub">Une seule piste audio disponible.</div>'}
-        <button class="glass-btn sm" data-focus id="close-picker">Fermer</button>
+        `).join('') : `<div class="glass-card-sub">${t('player.singleAudio')}</div>`}
+        <button class="glass-btn sm" data-focus id="close-picker">${t('close')}</button>
       `;
       picker.querySelectorAll('[data-pick-audio]').forEach((b) => {
         b.onclick = () => {
@@ -1937,12 +2019,12 @@
       const tracks = s.subtitle_tracks || [];
       const video = $('tv-video');
       picker.innerHTML = `
-        <div class="cc-section-title">Sous-titres</div>
-        <button class="glass-btn sm" data-focus data-pick-sub="-1">Désactivés</button>
+        <div class="cc-section-title">${t('player.subtitles')}</div>
+        <button class="glass-btn sm" data-focus data-pick-sub="-1">${t('disabled')}</button>
         ${tracks.map((t, idx) => `
           <button class="glass-btn sm" data-focus data-pick-sub="${idx}">${esc(t.title)}</button>
         `).join('')}
-        <button class="glass-btn sm" data-focus id="close-picker">Fermer</button>
+        <button class="glass-btn sm" data-focus id="close-picker">${t('close')}</button>
       `;
       picker.querySelectorAll('[data-pick-sub]').forEach((b) => {
         b.onclick = () => {
@@ -1951,7 +2033,7 @@
             tt.mode = i === targetIdx ? 'showing' : 'disabled';
           });
           picker.classList.add('hidden');
-          showToast('Sous-titres', targetIdx < 0 ? 'Désactivés' : tracks[targetIdx]?.title, 'teal', 3);
+          showToast(t('player.subtitles'), targetIdx < 0 ? t('disabled') : tracks[targetIdx]?.title, 'teal', 3);
         };
       });
     }
@@ -1960,7 +2042,9 @@
     ensureFocus();
   }
 
-  function sampleAmbilight(video) {
+  function sampleVideoAmbilight(video) {
+    const entity_id = ambilightEntity();
+    if (!entity_id) return;
     try {
       const canvas = $('ambilight-canvas');
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -1977,12 +2061,12 @@
       const [pr, pg, pb] = state.player.lastAmbilightRgb;
       if (Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(b - pb) < 42) return;
       state.player.lastAmbilightRgb = [r, g, b];
-      callHA('light', 'turn_on', { entity_id: 'light.lampe', rgb_color: [r, g, b], transition: 2 });
+      callHA('light', 'turn_on', { entity_id, rgb_color: [r, g, b], transition: 2 });
     } catch (_) {}
   }
 
   // ---------------------------------------------------------------------------
-  // View 3: Musique (Music Assistant + Radios Hi-Fi + LRCLIB Lyrics)
+  // View 3: Music (Music Assistant + Hi-Fi Radio)
   // ---------------------------------------------------------------------------
   async function renderMusic() {
     try {
@@ -2026,16 +2110,16 @@
       ${active ? `
         <div class="music-now-playing" style="border-color:${esc(accentColor(active.accent))};">
           <div class="music-cover-big" style="background:linear-gradient(135deg, ${esc(accentColor(active.accent))}, #111827);">
-            <span>${esc(active.badge || 'LIVE')}</span>
+            <span>${esc(active.badge || t('live').toLocaleUpperCase(getLang()))}</span>
           </div>
           <div>
-            <span class="badge-glass accent">EN LECTURE SUR ${esc(state.tv.active_audio_label || 'HDMI')}</span>
+            <span class="badge-glass accent">${esc(t('music.playingOn', { output: audioLabel() }))}</span>
             <h1 class="hero-title" style="margin-top:12px;">${esc(active.name)}</h1>
             <p class="hero-overview" style="margin-top:8px;">${esc(active.subtitle)} · ${esc(active.genre || '')}</p>
             <div class="hero-actions" style="margin-top:20px;">
-              <button class="glass-btn primary" data-focus id="music-toggle-btn">${$('tv-audio').paused ? `${ico('play', 'ico-sm')} Reprendre` : `${ico('pause', 'ico-sm')} Pause`}</button>
-              <button class="glass-btn" data-focus id="music-stop-btn">${ico('stop', 'ico-sm')} Arrêter</button>
-              <button class="glass-btn teal" data-focus id="music-photos-btn">${ico('image', 'ico-sm')} Lancer Souvenirs en fond</button>
+              <button class="glass-btn primary" data-focus id="music-toggle-btn">${$('tv-audio').paused ? `${ico('play', 'ico-sm')} ${t('resume')}` : `${ico('pause', 'ico-sm')} ${t('pause')}`}</button>
+              <button class="glass-btn" data-focus id="music-stop-btn">${ico('stop', 'ico-sm')} ${t('stop')}</button>
+              ${modules().photos ? `<button class="glass-btn teal" data-focus id="music-photos-btn">${ico('image', 'ico-sm')} ${t('music.backgroundPhotos')}</button>` : ''}
             </div>
           </div>
         </div>
@@ -2043,8 +2127,8 @@
 
       <div class="section-block">
         <div class="section-header">
-          <h2 class="section-title">Radios Hi-Fi &amp; Ambiances</h2>
-          <span class="section-sub">Diffusion directe sur ${esc(state.tv.active_audio_label || 'TV Toshiba (HDMI)')}</span>
+          <h2 class="section-title">${t('music.radios')}</h2>
+          <span class="section-sub">${esc(t('music.directOutput', { output: audioLabel() }))}</span>
         </div>
         <div class="grid-4" style="grid-template-columns: repeat(5, minmax(0, 1fr));">
           ${(ov.radios || []).map((r, idx) => `
@@ -2059,16 +2143,16 @@
         </div>
       </div>
 
-      <div class="section-block">
+      ${modules().music_assistant ? `<div class="section-block">
         <div class="section-header">
-          <h2 class="section-title">Lecteurs Music Assistant</h2>
-          <span class="section-sub">${ov.ma_online ? 'Connecté à music.timoz.fr' : 'Serveur hors ligne'}</span>
+          <h2 class="section-title">${t('music.players')}</h2>
+          <span class="section-sub">${t(ov.ma_online ? 'online' : 'offline')} ${esc(state.config.music.music_assistant_url || '')}</span>
         </div>
         <div class="grid-3">
           ${(ov.players || []).map((pl) => `
             <div class="glass-card">
               <div class="glass-card-title">${esc(pl.name)}</div>
-              <div class="glass-card-sub">${pl.available ? (pl.title ? `${esc(pl.title)} — ${esc(pl.artist)}` : `Prêt (${esc(pl.state)})`) : 'Actuellement hors ligne'}</div>
+              <div class="glass-card-sub">${pl.available ? (pl.title ? `${esc(pl.title)} — ${esc(pl.artist)}` : esc(t('music.playerReady', { state: pl.state }))) : t('music.playerOffline')}</div>
               ${pl.available ? `
                 <div class="toolbar" style="margin-top:14px;">
                   <button class="glass-btn sm" data-focus data-ma-cmd="previous" data-ma-id="${esc(pl.player_id)}">${ico('skip-back', 'ico-sm')}</button>
@@ -2077,15 +2161,15 @@
                 </div>
               ` : ''}
             </div>
-          `).join('') || '<div class="glass-card"><div class="glass-card-sub">Aucun lecteur réseau détecté pour le moment.</div></div>'}
+          `).join('') || `<div class="glass-card"><div class="glass-card-sub">${t('music.noPlayers')}</div></div>`}
         </div>
-      </div>
+      </div>` : ''}
     `;
 
     if (active) {
       $('music-toggle-btn').onclick = () => { togglePlayPause(); drawMusicView(); };
       $('music-stop-btn').onclick = () => { stopAudioStream(); drawMusicView(); };
-      $('music-photos-btn').onclick = () => startPhotoSlideshow();
+      if ($('music-photos-btn')) $('music-photos-btn').onclick = () => startPhotoSlideshow();
     }
     $('view-music').querySelectorAll('[data-radio]').forEach((b) => {
       b.onclick = () => playRadioStream(ov.radios[Number(b.dataset.radio)]);
@@ -2108,24 +2192,24 @@
     $('view-photos').innerHTML = `
       <div class="glass-card" style="display:flex; justify-content:space-between; align-items:center;">
         <div>
-          <div class="glass-card-title" style="font-size:26px;">Souvenirs Immich</div>
-          <div class="glass-card-sub">${state.photos.albums.length} albums · Diaporama plein écran Ken Burns &amp; Immich Kiosk</div>
+          <div class="glass-card-title" style="font-size:26px;">${t('saver.memories')}</div>
+          <div class="glass-card-sub">${t('photos.albumCount', { count: state.photos.albums.length })} · ${t('photos.kenBurns')}</div>
         </div>
         <div class="toolbar">
-          <button class="glass-btn primary" data-focus id="photos-start-memories">${ico('sparkles', 'ico-sm')} Diaporama Souvenirs</button>
-          <button class="glass-btn teal" data-focus id="photos-open-kiosk">${ico('image', 'ico-sm')} Immich Kiosk</button>
+          <button class="glass-btn primary" data-focus id="photos-start-memories">${ico('sparkles', 'ico-sm')} ${t('photos.slideshow')}</button>
+          ${modules().immich_kiosk ? `<button class="glass-btn teal" data-focus id="photos-open-kiosk">${ico('image', 'ico-sm')} Immich Kiosk</button>` : ''}
         </div>
       </div>
 
       <div class="section-block">
-        <div class="section-header"><h2 class="section-title">Vos Albums</h2></div>
+        <div class="section-header"><h2 class="section-title">${t('photos.albums')}</h2></div>
         <div class="grid-3">
           ${state.photos.albums.map((a) => `
             <button class="glass-card" data-focus data-album-id="${esc(a.id)}" style="display:flex; gap:18px; align-items:center;">
               <img src="${esc(a.cover_url)}" style="width:128px; height:90px; border-radius:14px; object-fit:cover; background:#141c2b;" alt="" />
               <div>
                 <div class="glass-card-title">${esc(a.name)}</div>
-                <div class="glass-card-sub">${esc(a.asset_count)} photos</div>
+                <div class="glass-card-sub">${esc(t('photos.photoCount', { count: a.asset_count }))}</div>
               </div>
             </button>
           `).join('')}
@@ -2133,7 +2217,7 @@
       </div>
 
       <div class="section-block">
-        <div class="section-header"><h2 class="section-title">Aperçu aléatoire</h2></div>
+        <div class="section-header"><h2 class="section-title">${t('photos.random')}</h2></div>
         <div class="grid-4">
           ${state.photos.memories.slice(0, 12).map((m, idx) => `
             <button class="landscape-card" data-focus data-mem-idx="${idx}" style="width:100%;">
@@ -2146,7 +2230,7 @@
     `;
 
     $('photos-start-memories').onclick = () => startPhotoSlideshow(state.photos.memories, 0);
-    $('photos-open-kiosk').onclick = () => apiPost('/api/tv/command', { command: 'immich_kiosk_open' });
+    if ($('photos-open-kiosk')) $('photos-open-kiosk').onclick = () => apiPost('/api/tv/command', { command: 'immich_kiosk_open' });
     $('view-photos').querySelectorAll('[data-mem-idx]').forEach((b) => {
       b.onclick = () => startPhotoSlideshow(state.photos.memories, Number(b.dataset.memIdx));
     });
@@ -2154,12 +2238,13 @@
       b.onclick = async () => {
         const res = await apiGet(`/api/immich/albums/${b.dataset.albumId}`);
         if (res.assets?.length) startPhotoSlideshow(res.assets, 0);
-        else showToast('Album vide', 'Aucune photo compatible trouvée', 'amber', 3);
+        else showToast(t('photos.emptyAlbum'), t('photos.noPhotos'), 'amber', 3);
       };
     });
   }
 
   async function startPhotoSlideshow(items = null, startIndex = 0) {
+    if (!modules().photos) return;
     let slides = items;
     if (!slides || !slides.length) {
       const res = await apiGet('/api/immich/memories?size=30');
@@ -2169,6 +2254,7 @@
     state.photos.slideshowItems = slides;
     state.photos.slideshowIdx = startIndex;
     state.photos.slideshowPaused = false;
+    $('slideshow-pause').textContent = t('pause');
     $('slideshow-overlay').classList.remove('hidden');
     drawSlideshowFrame();
     if (state.photos.slideshowTimer) clearInterval(state.photos.slideshowTimer);
@@ -2188,7 +2274,7 @@
     };
     $('slideshow-pause').onclick = () => {
       state.photos.slideshowPaused = !state.photos.slideshowPaused;
-      $('slideshow-pause').textContent = state.photos.slideshowPaused ? 'Reprendre' : 'Pause';
+      $('slideshow-pause').textContent = state.photos.slideshowPaused ? t('resume') : t('pause');
     };
     $('slideshow-close').onclick = closeSlideshow;
     ensureFocus();
@@ -2198,7 +2284,7 @@
     const item = state.photos.slideshowItems[state.photos.slideshowIdx];
     if (!item) return;
     $('slideshow-stage').style.backgroundImage = cssUrl(item.preview_url);
-    $('slideshow-date').textContent = item.date || 'Souvenir Immich';
+    $('slideshow-date').textContent = item.date || t('photos.memory');
     $('slideshow-location').textContent = item.location || item.description || `${state.photos.slideshowIdx + 1} / ${state.photos.slideshowItems.length}`;
   }
 
@@ -2209,254 +2295,289 @@
   }
 
   // ---------------------------------------------------------------------------
-  // View 4B: Jeux (Kyber Gaming RTX 4060 sur Ryzen)
+  // View 4B: Game Streaming
   // ---------------------------------------------------------------------------
-  async function renderGaming() {
-    try {
-      state.gaming.status = await apiGet('/api/kyber/status');
-    } catch (_) {}
-    const st = state.gaming.status || { running: false, api_ready: false, stream_url: 'https://192.168.1.14:8080' };
-
+  async function renderGaming(refresh = true) {
+    const cfg = state.config.gaming;
+    if (refresh) {
+      try {
+        state.gaming.status = await apiGet('/api/gaming/status');
+      } catch (error) {
+        state.gaming.status = { error: error.message };
+      }
+    }
+    const st = state.gaming.status || {};
+    const title = cfg.title || t('gaming.title');
+    const status = st.api_ready ? t('gaming.ready') : st.running ? t('gaming.starting') : t('gaming.standby');
     $('view-gaming').innerHTML = `
       <div class="glass-card" style="padding:40px; display:flex; flex-direction:column; gap:18px; align-items:flex-start;">
-        <span class="badge-glass accent">${st.api_ready ? 'RTX 4060 PRÊTE · EN LIGNE' : (st.running ? 'DÉMARRAGE EN COURS…' : 'EN VEILLE · GPU LIBRE')}</span>
-        <h1 class="hero-title">Kyber Gaming · Console Salon RTX 4060</h1>
-        <p class="hero-overview">Jouez en 1080p60 ultra-faible latence depuis votre PC Ryzen (Steam Big Picture, Heroic, Émulateurs) directement sur la TV Toshiba avec vos manettes Bluetooth ou depuis la télécommande.</p>
+        <span class="badge-glass accent">${st.error ? t('gaming.unavailable') : status}</span>
+        <h1 class="hero-title">${esc(title)}</h1>
+        ${cfg.subtitle ? `<div class="glass-card-sub">${esc(cfg.subtitle)}</div>` : ''}
+        ${cfg.description ? `<p class="hero-overview">${esc(cfg.description)}</p>` : ''}
         <div class="toolbar" style="margin-top:8px;">
-          <button class="glass-btn primary" data-focus id="kyber-launch-btn">${state.gaming.busy ? `${ico('loader', 'ico-sm ico-spin')} Démarrage de Kyber Gaming…` : `${ico('gamepad', 'ico-sm')} Démarrer &amp; Jouer plein écran`}</button>
-          ${st.running ? `<button class="glass-btn" data-focus id="kyber-stop-btn">${ico('stop', 'ico-sm')} Éteindre Kyber (libérer GPU)</button>` : ''}
-          <button class="glass-btn teal" data-focus id="kyber-refresh-btn">${ico('refresh', 'ico-sm')} Actualiser l’état</button>
+          <button class="glass-btn primary" data-focus id="kyber-launch-btn" ${state.gaming.busy ? 'disabled' : ''}>
+            ${state.gaming.busy ? ico('loader', 'ico-sm ico-spin') + ' ' + t('gaming.starting') : ico('gamepad', 'ico-sm') + ' ' + t('gaming.launch')}
+          </button>
+          ${cfg.has_container_control && st.running ? `<button class="glass-btn" data-focus id="kyber-stop-btn" ${state.gaming.busy ? 'disabled' : ''}>${ico('stop', 'ico-sm')} ${t('gaming.stop')}</button>` : ''}
+          <button class="glass-btn teal" data-focus id="kyber-refresh-btn">${ico('refresh', 'ico-sm')} ${t('refresh')}</button>
         </div>
       </div>
-
       <div class="grid-3">
-        <div class="glass-card">
-          <div class="cc-section-title">Flux WebTransport &amp; VA-API</div>
-          <div class="glass-card-title" style="margin-top:8px;">Ryzen vers NUC · LAN 1 Gbps</div>
-          <div class="glass-card-sub">Latence réseau &lt; 1 ms, décodage matériel Intel JasperLake sur la TV.</div>
-        </div>
-        <div class="glass-card">
-          <div class="cc-section-title">Manettes Bluetooth</div>
-          <div class="glass-card-title" style="margin-top:8px;">Xbox · PS5 DualSense · Switch Pro</div>
-          <div class="glass-card-sub">Appairées sur le NUC ou via le navigateur Chromium Wayland en plein écran.</div>
-        </div>
-        <div class="glass-card">
-          <div class="cc-section-title">Gestion Énergie &amp; GPU</div>
-          <div class="glass-card-title" style="margin-top:8px;">Démarrage à la demande</div>
-          <div class="glass-card-sub">Le conteneur <code>kyber-gaming</code> reste éteint quand vous ne jouez pas afin de préserver la RTX 4060 pour Ollama, Immich et Frigate.</div>
-        </div>
+        ${(cfg.cards || []).map((card) => `<div class="glass-card">
+          <div class="cc-section-title">${esc(card.kicker)}</div>
+          <div class="glass-card-title" style="margin-top:8px;">${esc(card.title)}</div>
+          <div class="glass-card-sub">${esc(card.text)}</div>
+        </div>`).join('')}
       </div>
     `;
-
-    $('kyber-launch-btn').onclick = async () => {
+    const command = async (action, message) => {
+      if (state.gaming.busy) return;
       state.gaming.busy = true;
-      renderGaming();
-      showToast('Kyber Gaming', 'Démarrage sur le Ryzen RTX 4060…', 'teal', 6);
+      renderGaming(false);
       try {
-        await apiPost('/api/kyber/launch', {});
-        showToast('Kyber Gaming', 'Ouverture plein écran…', 'green', 4);
-      } catch (err) {
-        showToast('Kyber Gaming', err.message, 'red', 5);
+        await apiPost(`/api/gaming/${action}`, {});
+        showToast(title, message, 'teal', 4);
+      } catch (error) {
+        showToast(title, error.message, 'red', 5);
       } finally {
         state.gaming.busy = false;
         renderGaming();
       }
     };
-    if ($('kyber-stop-btn')) {
-      $('kyber-stop-btn').onclick = async () => {
-        await apiPost('/api/kyber/stop', {});
-        showToast('Kyber Gaming', 'Conteneur arrêté · RTX 4060 libérée', 'blue', 4);
-        renderGaming();
-      };
-    }
+    $('kyber-launch-btn').onclick = () => command('launch', t('gaming.opening'));
+    if ($('kyber-stop-btn')) $('kyber-stop-btn').onclick = () => command('stop', t('gaming.stopped'));
     $('kyber-refresh-btn').onclick = () => renderGaming();
+    if (state.tab === 'gaming') ensureFocus();
   }
 
-  // ---------------------------------------------------------------------------
-  // View 5: Maison Hub (Full Home Assistant Integration)
-  // ---------------------------------------------------------------------------
+  function discoverEntities(domain, predicate = () => true) {
+    if (!modules().home_assistant) return [];
+    return Object.keys(state.ha).filter((id) => id.startsWith(`${domain}.`) && allowedEntity(id) && predicate(id));
+  }
+
+  function configuredEntities(key, domain, limit, icon) {
+    const configured = haConfig()[key] || [];
+    if (configured.length) return configured.filter(({ entity_id }) => allowedEntity(entity_id));
+    return discoverEntities(domain).slice(0, limit).map((entity_id) => ({ entity_id, icon }));
+  }
+
+  function entityLabel(item) {
+    return item.label || haAttr(item.entity_id, 'friendly_name', item.entity_id);
+  }
+
+  function getClimate() {
+    const cfg = haConfig().climate || {};
+    const fields = ['temperature_entity', 'humidity_entity', 'weather_entity', 'comfort_entity'];
+    if (fields.some((key) => cfg[key])) return cfg;
+    return {
+      label: cfg.label,
+      weather_entity: discoverEntities('weather')[0],
+      temperature_entity: discoverEntities('sensor', (id) => haAttr(id, 'device_class') === 'temperature')[0],
+      humidity_entity: discoverEntities('sensor', (id) => haAttr(id, 'device_class') === 'humidity')[0],
+    };
+  }
+
+  function climateReadings(climate) {
+    const temp = haState(climate.temperature_entity, '');
+    const humidity = haState(climate.humidity_entity, '');
+    const weather = haAttr(climate.weather_entity, 'temperature');
+    const condition = haState(climate.weather_entity, '');
+    const conditionKey = `weather.${condition}`;
+    const translatedCondition = t(conditionKey);
+    return [
+      temp && t('ha.indoor', { value: temp, unit: haAttr(climate.temperature_entity, 'unit_of_measurement', '°C') }),
+      humidity && `${humidity}${haAttr(climate.humidity_entity, 'unit_of_measurement', '%')}`,
+      weather != null && t('ha.outdoor', { value: weather, unit: haAttr(climate.weather_entity, 'temperature_unit', '°C') }),
+      translatedCondition === conditionKey ? condition : translatedCondition,
+    ].filter(Boolean);
+  }
+
+  function ambilightEntity() {
+    const configured = haConfig().ambilight_entity;
+    if (configured) return allowedEntity(configured) ? configured : '';
+    return discoverEntities('light', (id) => {
+      const modes = haAttr(id, 'supported_color_modes', []);
+      return ['rgb', 'rgbw', 'rgbww', 'hs', 'xy'].some((mode) => modes.includes(mode)) || Array.isArray(haAttr(id, 'rgb_color'));
+    })[0];
+  }
+
+  function actionButtons(root) {
+    const callbacks = new Map();
+    const previous = root.contains(state.focusedEl) ? state.focusedEl : null;
+    return {
+      button(key, label, icon, action, tone = '') {
+        callbacks.set(key, action);
+        const color = ['primary', 'teal', 'purple', 'active'].includes(tone) ? tone : '';
+        return `<button class="glass-btn sm ${color}" data-focus data-action="${esc(key)}">${icon ? ico(icon, 'ico-sm') : ''} ${esc(label)}</button>`;
+      },
+      bind() {
+        root.querySelectorAll('[data-action]').forEach((button) => {
+          button.onclick = callbacks.get(button.dataset.action);
+          if (previous?.dataset.action === button.dataset.action && (getFocusScope() === root || getFocusScope() === document)) setFocus(button);
+        });
+        if (previous?.id && root.contains($(previous.id)) && (getFocusScope() === root || getFocusScope() === document)) setFocus($(previous.id));
+      },
+    };
+  }
+
+  function lightButtons(button, compact = false) {
+    return configuredEntities('lights', 'light', 6, 'lightbulb').map((light) => {
+      const id = light.entity_id;
+      const on = haState(id) === 'on';
+      const brightness = haAttr(id, 'brightness');
+      const status = on && brightness != null ? `${Math.round(brightness / 255 * 100)}%` : on ? t('on') : t('off');
+      const label = compact ? entityLabel(light) : `${entityLabel(light)} · ${status}`;
+      const toggle = button(`light:${id}`, label, light.icon || 'lightbulb', () => haAction(id, 'toggle'), on ? 'primary' : '');
+      const presets = (light.presets || []).filter((pct) => Number.isFinite(pct) && pct > 0 && pct <= 100);
+      return compact ? toggle : `${toggle}${presets.map((pct) => button(`${id}:${pct}`, `${pct}%`, '', () =>
+        haAction(id, 'turn_on', { brightness_pct: pct, transition: 1 }))).join('')}`;
+    }).join('');
+  }
+
+  function modeButtons(button) {
+    const modes = haConfig().modes || {};
+    const id = modes.entity_id;
+    return (modes.options || []).map((mode, index) => {
+      if (mode.script ? blocked(mode.script) : !allowedEntity(id) || !mode.option) return '';
+      return button(`mode:${index}`, mode.label || mode.option || mode.script, '', () =>
+        mode.script ? runScript(mode.script) : haAction(id, 'select_option', { option: mode.option }),
+      mode.option && mode.option === haState(id) ? 'primary' : '');
+    }).join('');
+  }
+
   function renderMaison() {
-    const salonOn = haState('light.lampe', 'off') === 'on';
-    const salonBri = Math.round(((haAttr('light.lampe', 'brightness', 0) || 0) / 255) * 100);
-    const chambreOn = haState('light.plafond', 'off') === 'on';
-    const chambreBri = Math.round(((haAttr('light.plafond', 'brightness', 0) || 0) / 255) * 100);
-    const mode = haState('input_select.mode_maison', 'Maison');
-    const privacyOn = haState('input_boolean.mode_vie_privee_salon', 'off') === 'on';
-    const survOn = haState('input_boolean.mode_surveillance', 'off') === 'on';
-
-    const tSalon = haState('sensor.thermometre_living_room_temperature', '—');
-    const hSalon = haState('sensor.thermometre_living_room_humidite', '—');
-    const confort = haState('sensor.salon_confort_thermique', 'Optimal');
-    const advice = haAttr('sensor.salon_confort_thermique', 'conseil', '') || '';
-
-    const briefing = haState('sensor.ia_briefing_quotidien', 'En attente');
-    const briefingRes = haAttr('sensor.ia_briefing_quotidien', 'resume', 'Appuyez pour générer le briefing IA du jour.');
-    const nextEvent = haState('sensor.maison_prochain_evenement', 'Aucun événement à venir');
-    const nextAlarm = haState('sensor.maison_prochain_reveil_lisible', 'Aucun réveil');
-
-    const scoreForme = haState('sensor.dimitri_score_forme', '—');
-    const bodyBat = haState('sensor.dimitri_garmin_connect_body_battery', '—');
-    const homelabHealth = haState('sensor.homelab_sante_globale', '—');
-    const homelabOnline = haState('sensor.homelab_services_en_ligne', '—');
-    const powerW = haState('sensor.energie_puissance_totale', '—');
-
-    const scenes = [
-      { id: 'scene.cinema', label: `${ico('film', 'ico-sm')} Cinéma` },
-      { id: 'scene.detente_du_soir', label: `${ico('sofa', 'ico-sm')} Détente` },
-      { id: 'scene.apero_chaleureux', label: `${ico('wine', 'ico-sm')} Apéro` },
-      { id: 'scene.aurore_boreale', label: `${ico('sparkles', 'ico-sm')} Aurore` },
-      { id: 'scene.neon', label: `${ico('zap', 'ico-sm')} Néon` },
-      { id: 'scene.lagon', label: `${ico('waves', 'ico-sm')} Lagon` },
-      { id: 'scene.bougie', label: `${ico('flame', 'ico-sm')} Bougie` },
-      { id: 'scene.lecture', label: `${ico('book', 'ico-sm')} Lecture` },
-    ];
-
-    $('view-maison').innerHTML = `
-      <div class="grid-3">
-        <div class="glass-card">
-          <div class="cc-section-title">Lumières · Salon &amp; Chambre</div>
-          <div class="glass-card-title" style="margin-top:8px;">Salon : ${salonOn ? `${salonBri}%` : 'Éteint'} · Chambre : ${chambreOn ? `${chambreBri}%` : 'Éteinte'}</div>
-          <div class="toolbar" style="margin-top:14px;">
-            <button class="glass-btn sm ${salonOn ? 'primary' : ''}" data-focus id="ha-toggle-salon">${ico('lightbulb', 'ico-sm')} Salon</button>
-            <button class="glass-btn sm" data-focus id="ha-salon-25">25%</button>
-            <button class="glass-btn sm" data-focus id="ha-salon-65">65%</button>
-            <button class="glass-btn sm ${chambreOn ? 'primary' : ''}" data-focus id="ha-toggle-chambre">${ico('bed', 'ico-sm')} Chambre</button>
-          </div>
-        </div>
-
-        <div class="glass-card">
-          <div class="cc-section-title">Climat &amp; Confort</div>
-          <div class="glass-card-title" style="margin-top:8px;">${esc(tSalon)} °C · ${esc(hSalon)} % (${esc(confort)})</div>
-          <div class="glass-card-sub" style="margin-top:6px;">${esc(advice || 'Qualité thermique intérieure surveillée en temps réel.')}</div>
-          <div class="toolbar" style="margin-top:12px;">
-            <span class="badge-glass accent">Mode : ${esc(mode)}</span>
-            <button class="glass-btn sm" data-focus id="ha-mode-detente">Mode Détente</button>
-            <button class="glass-btn sm" data-focus id="ha-mode-nuit">Bonne Nuit</button>
-          </div>
-        </div>
-
-        <div class="glass-card">
-          <div class="cc-section-title">Santé, Énergie &amp; Homelab</div>
-          <div class="glass-card-title" style="margin-top:8px;">Forme ${esc(scoreForme)}/100 · Battery ${esc(bodyBat)}%</div>
-          <div class="glass-card-sub" style="margin-top:6px;">Homelab : ${esc(homelabHealth)} (${esc(homelabOnline)}/10) · Puissance : ${esc(powerW)} W</div>
-          <div class="toolbar" style="margin-top:12px;">
-            <button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="ha-privacy-btn">${privacyOn ? `${ico('eye-off', 'ico-sm')} Vie Privée ON` : `${ico('eye', 'ico-sm')} Vie Privée OFF`}</button>
-            <button class="glass-btn sm ${survOn ? 'teal' : ''}" data-focus id="ha-surv-btn">${ico('shield', 'ico-sm')} ${survOn ? 'Surveillance ON' : 'Surveillance OFF'}</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="glass-card">
-        <div class="cc-section-title">Ambiances &amp; Animations Hue</div>
-        <div class="toolbar" style="margin-top:12px;">
-          ${scenes.map((s) => `<button class="glass-btn sm" data-focus data-scene="${esc(s.id)}">${s.label}</button>`).join('')}
-          <button class="glass-btn sm purple" data-focus id="ha-anim-aurora">${ico('sparkles', 'ico-sm')} Animation Aurore</button>
-          <button class="glass-btn sm" data-focus id="ha-lights-off">${ico('moon', 'ico-sm')} Tout éteindre</button>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="glass-card">
-          <div class="cc-section-title">Briefing IA Quotidien &amp; Agenda</div>
-          <div class="glass-card-title" style="margin-top:8px;">${esc(briefing)}</div>
-          <div class="glass-card-sub" style="margin-top:8px; line-height:1.5;">${esc(briefingRes)}</div>
-          <div class="glass-card-sub inline-meta" style="margin-top:12px; color:#99f6e4;">${ico('calendar', 'ico-sm')} <span>${esc(nextEvent)}</span> <span>·</span> ${ico('alarm', 'ico-sm')} <span>${esc(nextAlarm)}</span></div>
-          <div class="toolbar" style="margin-top:14px;">
-            <button class="glass-btn sm teal" data-focus id="ha-gen-briefing">${ico('bot', 'ico-sm')} Régénérer le briefing</button>
-          </div>
-        </div>
-
-        <div class="glass-card">
-          <div class="cc-section-title">Assistant IA Maison (Ollama Qwen3.5)</div>
-          <div class="glass-card-title" style="margin-top:8px;">Demander à la maison</div>
-          <div class="glass-card-sub">Exécute vos demandes en langage naturel ou dictez depuis la télécommande mobile.</div>
-          <div class="toolbar" style="margin-top:14px;">
-            <button class="glass-btn sm" data-focus data-ask="Fais-moi un résumé rapide de la maison, météo et énergie.">${ico('bar-chart', 'ico-sm')} État maison</button>
-            <button class="glass-btn sm" data-focus data-ask="Quel est l'état du homelab et des services ?">${ico('server', 'ico-sm')} État Homelab</button>
-            <button class="glass-btn sm" data-focus data-ask="Mets une ambiance lumineuse chaleureuse pour la soirée.">${ico('lightbulb', 'ico-sm')} Ambiance soirée</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    $('ha-toggle-salon').onclick = () => callHA('light', 'toggle', { entity_id: 'light.lampe' });
-    $('ha-salon-25').onclick = () => callHA('light', 'turn_on', { entity_id: 'light.lampe', brightness_pct: 25, transition: 1 });
-    $('ha-salon-65').onclick = () => callHA('light', 'turn_on', { entity_id: 'light.lampe', brightness_pct: 65, transition: 1 });
-    $('ha-toggle-chambre').onclick = () => callHA('light', 'toggle', { entity_id: 'light.plafond' });
-    $('ha-mode-detente').onclick = () => callHA('script', 'routine_detente', {});
-    $('ha-mode-nuit').onclick = () => callHA('script', 'routine_bonne_nuit', {});
-    $('ha-privacy-btn').onclick = () => callHA('input_boolean', 'toggle', { entity_id: 'input_boolean.mode_vie_privee_salon' });
-    $('ha-surv-btn').onclick = () => callHA('input_boolean', 'toggle', { entity_id: 'input_boolean.mode_surveillance' });
-    $('ha-anim-aurora').onclick = () => callHA('script', 'lumieres_animation', { palette: 'Aurore boréale' });
-    $('ha-lights-off').onclick = () => callHA('script', 'lumieres_tout_eteindre', {});
-    $('ha-gen-briefing').onclick = () => callHA('script', 'ia_generer_briefing_matin', {});
-
-    $('view-maison').querySelectorAll('[data-scene]').forEach((b) => {
-      b.onclick = () => callHA('scene', 'turn_on', { entity_id: b.dataset.scene });
+    const cfg = haConfig();
+    const root = $('view-maison');
+    const { button, bind } = actionButtons(root);
+    const toolbar = (buttons) => buttons ? `<div class="toolbar" style="margin-top:14px;">${buttons}</div>` : '';
+    const card = (kicker, title = '', subtitle = '', content = '') => `<div class="glass-card">
+      ${kicker ? `<div class="cc-section-title">${esc(kicker)}</div>` : ''}
+      ${title ? `<div class="glass-card-title" style="margin-top:8px;">${esc(title)}</div>` : ''}
+      ${subtitle ? `<div class="glass-card-sub" style="margin-top:8px;">${esc(subtitle)}</div>` : ''}
+      ${content}
+    </div>`;
+    const lights = lightButtons(button);
+    const modes = modeButtons(button);
+    const mode = haState(cfg.modes?.entity_id, '');
+    const climate = getClimate();
+    const comfort = haState(climate.comfort_entity, '');
+    const advice = haAttr(climate.comfort_entity, climate.comfort_advice_attr, '');
+    const scenes = configuredEntities('scenes', 'scene', 10, 'film').map((scene) =>
+      button(`scene:${scene.entity_id}`, entityLabel(scene), scene.icon || 'film', () => haAction(scene.entity_id, 'turn_on'))).join('');
+    const toggles = (cfg.toggles || []).filter(({ entity_id }) => allowedEntity(entity_id)).map((toggle) => {
+      const on = haState(toggle.entity_id) === 'on';
+      const label = on ? toggle.on_label : toggle.off_label;
+      return button(`toggle:${toggle.entity_id}`, label || `${entityLabel(toggle)} · ${on ? t('on') : t('off')}`, toggle.icon || 'shield',
+        () => haAction(toggle.entity_id, 'toggle'), on ? 'teal' : '');
+    }).join('');
+    const scripts = (cfg.scripts || []).filter(({ entity_id, data }) => allowedEntity(entity_id) && !blocked(data)).map((script) =>
+      button(`script:${script.entity_id}`, entityLabel(script), script.icon || 'sparkles', () => runScript(script.entity_id, script.data), script.tone)).join('');
+    const statusCards = (cfg.status_cards || []).map((status) => {
+      const expand = (value) => String(value || '').replace(/\{([\w.]+)\}/g, (_, key) => haState(status.entities?.[key] || key));
+      return card(expand(status.kicker), expand(status.title_template), expand(status.subtitle_template),
+        status.metric ? `<div class="glass-card-sub">${esc(expand(status.metric))}</div>` : '');
     });
-    $('view-maison').querySelectorAll('[data-ask]').forEach((b) => {
-      b.onclick = () => apiPost('/api/ha/ask', { text: b.dataset.ask });
-    });
+    const br = cfg.briefing || {};
+    const agenda = [
+      ['calendar', haState(br.next_event_entity, '')],
+      ['alarm', haState(br.next_alarm_entity, '')],
+    ].filter(([, value]) => value).map(([icon, value]) => `<span class="inline-meta">${ico(icon, 'ico-sm')} ${esc(value)}</span>`).join(' · ');
+    const refresh = br.refresh_script && !blocked(br.refresh_script)
+      ? button('briefing', t('ha.refreshBriefing'), 'refresh', () => runScript(br.refresh_script), 'teal') : '';
+    const assistant = cfg.assistant || {};
+    const prompts = (assistant.quick_prompts || []).filter(({ prompt }) => prompt && !blocked(prompt)).map((prompt, index) =>
+      button(`ask:${index}`, prompt.label || prompt.prompt, prompt.icon || 'bot', () =>
+        apiPost('/api/ha/ask', { text: prompt.prompt }).catch((error) => showToast(t('ha.assistant'), error.message, 'red')))).join('');
+    const climateText = [...climateReadings(climate), comfort].filter(Boolean).join(' · ');
+    const cards = [
+      lights && card(t('ha.lights'), '', '', toolbar(lights)),
+      [climate.temperature_entity, climate.humidity_entity, climate.weather_entity, climate.comfort_entity].some(allowedEntity) &&
+        card(climate.label || t('ha.climate'), climateText || '—', advice),
+      (modes || allowedEntity(cfg.modes?.entity_id)) && card(cfg.modes.label || t('ha.modes'), mode, '', toolbar(modes)),
+      scenes && card(t('ha.scenes'), '', '', toolbar(scenes)),
+      toggles && card(t('ha.toggles'), '', '', toolbar(toggles)),
+      scripts && card(t('ha.scripts'), '', '', toolbar(scripts)),
+      ...statusCards,
+      (refresh || [br.entity_id, br.next_event_entity, br.next_alarm_entity].some(allowedEntity)) &&
+        card(t('ha.briefing'), haState(br.entity_id, ''), haAttr(br.entity_id, br.summary_attr, ''), toolbar(agenda) + toolbar(refresh)),
+      modules().ai_assistant && card(assistant.title || t('ha.assistant'), '', assistant.subtitle, toolbar(prompts)),
+    ].filter(Boolean);
+    const connected = state.tv.ha_connected && state.ws?.readyState === WebSocket.OPEN;
+    root.innerHTML = `<div class="grid-3">${cards.join('') || card(t('ha.title'),
+      connected ? t('ha.connected') : t('ha.disconnected'), connected ? t('ha.empty') : t('ha.waiting'))}</div>`;
+    bind();
+    if (getFocusScope() === document && state.tab === 'maison') ensureFocus();
   }
 
-  // ---------------------------------------------------------------------------
-  // View 6: Caméra Salon (Frigate Live)
-  // ---------------------------------------------------------------------------
-  function renderCamera() {
-    const privacyOn = haState('input_boolean.mode_vie_privee_salon', 'off') === 'on';
-    const persons = haState('sensor.salon_person_count', '0');
-    const face = haState('sensor.salon_last_recognized_face', 'Aucun');
-    const desc = haAttr('sensor.ia_camera_derniere_description', 'description_complete', haState('sensor.ia_camera_derniere_description', 'En attente'));
-    const acoustic = haState('sensor.ia_securite_acoustique', 'Calme');
+  const cameraTitle = () => state.config.camera.title || t('nav.camera');
+  const cameraStream = '/api/camera/stream';
 
-    $('view-camera').innerHTML = `
+  function cameraPrivacyEntity() {
+    const id = state.config.camera.privacy_entity;
+    return modules().camera && modules().home_assistant && allowedEntity(id) ? id : '';
+  }
+
+  function cameraPrivacyOn() {
+    const id = state.config.camera.privacy_entity;
+    return Boolean(id && (blocked(id) || haState(id) === 'on'));
+  }
+
+  function renderCamera() {
+    const root = $('view-camera');
+    const privacyOn = cameraPrivacyOn();
+    const privacyEntity = cameraPrivacyEntity();
+    const sensors = state.config.camera.sensors || {};
+    const existing = root.querySelector('.camera-feed-box img');
+    const metric = (key, label) => allowedEntity(sensors[key])
+      ? `<div class="glass-card-sub">${t(label)} <strong>${esc(haState(sensors[key]))}</strong></div>` : '';
+    root.innerHTML = `
       <div class="camera-view-grid">
         <div class="camera-feed-box">
           ${privacyOn ? `
             <div style="text-align:center; padding:40px;">
               <div>${ico('eye-off', 'ico-xl')}</div>
-              <div class="glass-card-title" style="margin-top:12px;">Mode Vie Privée actif</div>
-              <div class="glass-card-sub">La caméra Frigate du salon est volontairement masquée.</div>
-              <button class="glass-btn primary" data-focus id="cam-disable-priv" style="margin-top:18px;">Désactiver le mode vie privée</button>
+              <div class="glass-card-title" style="margin-top:12px;">${t('camera.privacyOn')}</div>
+              <div class="glass-card-sub">${t('camera.privateFeed')}</div>
+              ${privacyEntity ? `<button class="glass-btn primary" data-focus id="cam-disable-priv" style="margin-top:18px;">${t('camera.disablePrivacy')}</button>` : ''}
             </div>
-          ` : `<img src="/api/frigate/stream?t=${Date.now()}" alt="Flux Caméra Salon" />`}
+          ` : ''}
         </div>
-
         <div class="glass-card" style="display:flex; flex-direction:column; gap:16px;">
-          <div class="cc-section-title">Intelligence Frigate &amp; Qwen3.5</div>
-          <div class="glass-card-title">Personnes détectées : ${esc(persons)}</div>
-          <div class="glass-card-sub">Dernier visage reconnu : <strong>${esc(face)}</strong></div>
-          <div class="glass-card-sub">Veille acoustique : <strong>${esc(acoustic)}</strong></div>
-          <div style="padding:14px; border-radius:16px; background:rgba(255,255,255,0.06); font-size:14px; line-height:1.5;">
-            ${esc(desc)}
-          </div>
+          <div class="glass-card-title">${esc(cameraTitle())}</div>
+          ${metric('person_count', 'camera.people')}
+          ${metric('last_face', 'camera.face')}
+          ${metric('acoustic', 'camera.sound')}
+          ${allowedEntity(sensors.description) ? `<div class="glass-card-sub">${esc(haAttr(sensors.description, sensors.description_attr, haState(sensors.description)))}</div>` : ''}
           <div class="toolbar">
-            <button class="glass-btn primary" data-focus id="cam-open-pip">${ico('pip', 'ico-sm')} Ouvrir en PiP flottant</button>
-            <button class="glass-btn" data-focus id="cam-toggle-priv">${privacyOn ? `${ico('eye', 'ico-sm')} Réactiver` : `${ico('eye-off', 'ico-sm')} Vie Privée`}</button>
+            ${!privacyOn ? `<button class="glass-btn primary" data-focus id="cam-open-pip">${ico('pip', 'ico-sm')} ${t('camera.openPip')}</button>` : ''}
+            ${privacyEntity && !privacyOn ? `<button class="glass-btn" data-focus id="cam-toggle-priv">${ico('eye-off', 'ico-sm')} ${t('camera.privacy')}</button>` : ''}
           </div>
         </div>
       </div>
     `;
-
-    if (privacyOn && $('cam-disable-priv')) {
-      $('cam-disable-priv').onclick = () => callHA('input_boolean', 'turn_off', { entity_id: 'input_boolean.mode_vie_privee_salon' });
+    if (!privacyOn) {
+      const image = existing || document.createElement('img');
+      image.alt = cameraTitle();
+      if (!existing) image.src = cameraStream;
+      root.querySelector('.camera-feed-box').appendChild(image);
     }
-    $('cam-open-pip').onclick = () => togglePip(true, 25, 'Caméra Salon');
-    $('cam-toggle-priv').onclick = () => callHA('input_boolean', 'toggle', { entity_id: 'input_boolean.mode_vie_privee_salon' });
+    if ($('cam-disable-priv')) $('cam-disable-priv').onclick = () => haAction(privacyEntity, 'turn_off');
+    if ($('cam-open-pip')) $('cam-open-pip').onclick = () => togglePip(true, 25);
+    if ($('cam-toggle-priv')) $('cam-toggle-priv').onclick = () => haAction(privacyEntity, 'toggle');
+    if (state.tab === 'camera' && getFocusScope() === document) ensureFocus();
   }
 
-  // ---------------------------------------------------------------------------
-  // View 7: YouTube / Vidéo Web
-  // ---------------------------------------------------------------------------
-  const YOUTUBE_CATEGORIES = [
-    ['tendances', 'Tendances'], ['documentaires', 'Documentaires'], ['tech', 'Tech'],
-    ['musique', 'Musique'], ['cinema', 'Cinéma'], ['gaming', 'Gaming'], ['chill', 'Chill'],
-    ['history', 'Historique'],
-  ];
+  function youtubeCategories() {
+    return [...(state.config.youtube.categories || []).filter(({ id }) => id && id !== 'history'),
+      { id: 'history', label: t('history') }];
+  }
 
   async function loadYoutubeItems() {
     const yt = state.youtube;
     const request = ++yt.request;
+    const categories = youtubeCategories();
+    if (!categories.some(({ id }) => id === yt.category)) yt.category = categories[0].id;
     const { category, searchTerm } = yt;
     const endpoint = searchTerm ? `/api/youtube/search?q=${encodeURIComponent(searchTerm)}&limit=16`
       : category === 'history' ? '/api/youtube/history'
@@ -2495,7 +2616,7 @@
 
   async function resolveYoutubeVideo(url) {
     const request = ++state.player.request;
-    showToast('Chargement vidéo', 'Préparation du flux YouTube…', 'blue', 3);
+    showToast(t('youtube.loadingVideo'), t('youtube.preparing'), 'blue', 3);
     try {
       const video = await apiPost('/api/youtube/resolve', { url });
       if (request !== state.player.request) return;
@@ -2504,7 +2625,7 @@
         loadYoutubeItems();
       }
     } catch (err) {
-      if (request === state.player.request) showToast('Erreur lecture', err.message, 'red', 5);
+      if (request === state.player.request) showToast(t('player.failed'), err.message, 'red', 5);
     }
   }
 
@@ -2516,12 +2637,12 @@
     const caret = focusedInput ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     view.innerHTML = `
       <div class="toolbar">
-        <input id="yt-search-input" class="search-input" data-focus type="text" placeholder="Rechercher sur YouTube ou coller une URL…" value="${esc(yt.query)}" />
-        <button id="yt-go-btn" class="glass-btn primary" data-focus>${ico('search', 'ico-sm')} Rechercher / Lire</button>
-        <button id="yt-kbd-btn" class="glass-btn" data-focus>${ico('keyboard', 'ico-sm')} Clavier TV</button>
+        <input id="yt-search-input" class="search-input" data-focus type="text" placeholder="${t('youtube.search')}" value="${esc(yt.query)}" />
+        <button id="yt-go-btn" class="glass-btn primary" data-focus>${ico('search', 'ico-sm')} ${t('youtube.searchPlay')}</button>
+        <button id="yt-kbd-btn" class="glass-btn" data-focus>${ico('keyboard', 'ico-sm')} ${t('keyboard.title')}</button>
       </div>
-      <div class="yt-cat-bar" aria-label="Catégories YouTube">
-        ${YOUTUBE_CATEGORIES.map(([id, label]) => {
+      <div class="yt-cat-bar" aria-label="${t('youtube.categories')}">
+        ${youtubeCategories().map(({ id, label }) => {
           const active = yt.category === id && !yt.searchTerm;
           return `<button class="glass-btn sm ${active ? 'active' : ''}" data-focus data-yt-category="${esc(id)}" aria-pressed="${active}">
             ${id === 'history' ? ico('history', 'ico-sm') : ''} ${esc(label)}
@@ -2538,13 +2659,13 @@
               ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" loading="lazy" alt="" />` : ico('youtube', 'ico-xl')}
               ${it.duration ? `<span class="poster-badge">${esc(fmtDur(it.duration))}</span>` : ''}
             </div>
-            <div class="poster-title">${esc(it.title || 'Vidéo YouTube')}</div>
+            <div class="poster-title">${esc(it.title || t('youtube.video'))}</div>
             <div class="poster-meta">${esc(it.channel)}</div>
           </button>`;
         }).join('') || `<div class="glass-card" style="grid-column:1/-1;" role="status">${yt.loading
-          ? `${ico('loader', 'ico-sm ico-spin')} Chargement des vidéos…`
-          : yt.error ? `Vidéos indisponibles · ${esc(yt.error)} <button id="yt-reload" class="glass-btn sm" data-focus>Réessayer</button>`
-            : yt.category === 'history' && !yt.searchTerm ? 'Aucune vidéo dans l’historique.' : 'Aucune vidéo disponible.'}</div>`}
+          ? `${ico('loader', 'ico-sm ico-spin')} ${t('youtube.loading')}`
+          : yt.error ? `${t('youtube.unavailable')} · ${esc(yt.error)} <button id="yt-reload" class="glass-btn sm" data-focus>${t('retry')}</button>`
+            : yt.category === 'history' && !yt.searchTerm ? t('youtube.emptyHistory') : t('youtube.noVideos')}</div>`}
       </div>
     `;
 
@@ -2586,14 +2707,15 @@
     const overlay = $('tv-keyboard-overlay');
     if (!overlay) return;
     if (!['cinema', 'youtube'].includes(target)) target = state.tab === 'youtube' ? 'youtube' : 'cinema';
-    if (state.keyboard?.target === target) return;
+    if (!enabledTab(target) || state.keyboard?.target === target) return;
     closeAllModals();
     if (state.tab !== target) switchTab(target);
 
     document.activeElement?.blur();
     state.keyboard = { target, value: state[target].query };
-    const title = target === 'youtube' ? 'Rechercher sur YouTube' : 'Rechercher dans Cinéma';
-    const keys = '1234567890AZERTYUIOPQSDFGHJKLMWXCVBNÉÈÀÇ';
+    const title = target === 'youtube' ? t('youtube.searchTitle') : t('cinema.searchTitle');
+    const keys = (state.config.app.keyboard_layout || 'qwerty').toLowerCase() === 'azerty'
+      ? '1234567890AZERTYUIOPQSDFGHJKLMWXCVBNÉÈÀÇ' : '1234567890QWERTYUIOPASDFGHJKLZXCVBNM';
     overlay.innerHTML = `
       <div class="kbd-panel" role="dialog" aria-modal="true" aria-labelledby="kbd-title">
         <div class="kbd-header"><h2 id="kbd-title" class="kbd-title">${esc(title)}</h2></div>
@@ -2602,11 +2724,11 @@
           ${Array.from(keys, (key) => `<button class="kbd-key" data-focus data-kbd-key="${esc(key.toLowerCase())}">${esc(key)}</button>`).join('')}
         </div>
         <div class="kbd-row">
-          <button id="kbd-space" class="kbd-key action" data-focus>Espace</button>
-          <button id="kbd-delete" class="kbd-key action" data-focus>Effacer</button>
-          <button id="kbd-clear" class="kbd-key action" data-focus>${ico('trash', 'ico-sm')} Vider</button>
-          <button id="kbd-submit" class="kbd-key primary" data-focus>${ico('search', 'ico-sm')} Rechercher</button>
-          <button id="kbd-close" class="kbd-key action" data-focus>${ico('x', 'ico-sm')} Fermer</button>
+          <button id="kbd-space" class="kbd-key action" data-focus>${t('space')}</button>
+          <button id="kbd-delete" class="kbd-key action" data-focus>${t('backspace')}</button>
+          <button id="kbd-clear" class="kbd-key action" data-focus>${ico('trash', 'ico-sm')} ${t('clear')}</button>
+          <button id="kbd-submit" class="kbd-key primary" data-focus>${ico('search', 'ico-sm')} ${t('search')}</button>
+          <button id="kbd-close" class="kbd-key action" data-focus>${ico('x', 'ico-sm')} ${t('close')}</button>
         </div>
       </div>
     `;
@@ -2640,7 +2762,7 @@
   function updateKeyboardValue(value) {
     state.keyboard.value = value;
     const preview = $('kbd-preview');
-    preview.textContent = value || 'Saisir une recherche';
+    preview.textContent = value || t('keyboard.input');
     preview.scrollLeft = preview.scrollWidth;
   }
 
@@ -2659,23 +2781,24 @@
   // ---------------------------------------------------------------------------
   function renderAirPlay() {
     const ap = state.tv.airplay || {};
+    const service = state.config.airplay.service_name || document.title;
     $('view-airplay').innerHTML = `
       <div class="glass-card" style="padding:44px; display:flex; flex-direction:column; gap:20px; align-items:flex-start;">
-        <span class="badge-glass accent">${ap.connected ? `CONNECTÉ · ${esc(ap.client_name)}` : 'PRÊT SUR LE RÉSEAU LOCAL'}</span>
-        <h1 class="hero-title">AirPlay &amp; Recopie d'écran</h1>
-        <p class="hero-overview">Diffusez l'écran ou l'audio de votre MacBook Pro, iPhone ou iPad directement sur le téléviseur du salon.</p>
+        <span class="badge-glass accent">${esc(ap.connected ? t('airplay.connected', { name: ap.client_name || service }) : t('airplay.ready'))}</span>
+        <h1 class="hero-title">${t('airplay.title')}</h1>
+        <p class="hero-overview">${t('airplay.description')}</p>
         <div class="grid-3" style="width:100%; margin-top:12px;">
           <div class="cc-section">
-            <div class="cc-section-title">1. Wi-Fi / LAN</div>
-            <div class="glass-card-sub" style="font-size:16px; color:#fff;">Assurez-vous d'être sur le même réseau local que le NUC.</div>
+            <div class="cc-section-title">${t('airplay.network')}</div>
+            <div class="glass-card-sub">${t('airplay.sameNetwork')}</div>
           </div>
           <div class="cc-section">
-            <div class="cc-section-title">2. Centre de contrôle Apple</div>
-            <div class="glass-card-sub" style="font-size:16px; color:#fff;">Ouvrez <strong>Recopie de l'écran</strong> ou cliquez sur l'icône AirPlay.</div>
+            <div class="cc-section-title">${t('controlCenter')}</div>
+            <div class="glass-card-sub">${t('airplay.mirroring')}</div>
           </div>
           <div class="cc-section">
-            <div class="cc-section-title">3. Choisir « Timoz TV »</div>
-            <div class="glass-card-sub" style="font-size:16px; color:#fff;">La fenêtre AirPlay s'affiche instantanément en plein écran avec le son HDMI.</div>
+            <div class="cc-section-title">${esc(service)}</div>
+            <div class="glass-card-sub">${t('airplay.select')}</div>
           </div>
         </div>
       </div>
@@ -2700,26 +2823,29 @@
   function renderControlCenter() {
     const cc = $('control-center');
     const sinks = state.tv.audio_sinks || [];
-    const modes = ['Soirée', 'Cinéma', 'Détente', 'Travail', 'Nuit'];
-    const curMode = haState('input_select.mode_maison', 'Maison');
-    const salonOn = haState('light.lampe', 'off') === 'on';
-    const chambreOn = haState('light.plafond', 'off') === 'on';
-    const privacyOn = haState('input_boolean.mode_vie_privee_salon', 'off') === 'on';
+    const { button, bind } = actionButtons(cc);
+    const lights = lightButtons(button, true);
+    const modes = modeButtons(button);
+    const mode = haState(haConfig().modes?.entity_id, '');
+    const ambilight = ambilightEntity();
+    const privacyEntity = cameraPrivacyEntity();
+    const privacyOn = cameraPrivacyOn();
+    const saverModes = screensaverModes();
 
     cc.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div style="font-size:22px; font-weight:800;">Centre de contrôle</div>
+        <div style="font-size:22px; font-weight:800;">${t('controlCenter')}</div>
         <div style="display:flex; gap:8px;">
-          <button class="glass-btn sm" data-focus id="cc-sleep-tv">${ico('power', 'ico-sm')} Veille</button>
-          <button class="glass-btn sm" data-focus id="cc-close">${ico('x', 'ico-sm')}</button>
+          <button class="glass-btn sm" data-focus id="cc-sleep-tv">${ico('power', 'ico-sm')} ${t('standby')}</button>
+          <button class="glass-btn sm" data-focus id="cc-close" aria-label="${t('close')}">${ico('x', 'ico-sm')}</button>
         </div>
       </div>
 
       <div class="cc-section">
-        <div class="cc-section-title">Audio · ${esc(state.tv.active_audio_label || 'HDMI')} (${state.tv.muted ? 'Muet' : `${esc(state.tv.volume ?? 60)}%`})</div>
+        <div class="cc-section-title">${t('audio')} · ${esc(audioLabel())} (${state.tv.muted ? t('muted') : `${esc(state.tv.volume ?? 60)}%`})</div>
         <div class="cc-chip-grid">
           <button class="glass-btn sm" data-focus id="cc-vol-down">${ico('volume-1', 'ico-sm')} -5%</button>
-          <button class="glass-btn sm" data-focus id="cc-mute">${state.tv.muted ? `${ico('volume-2', 'ico-sm')} Rétablir` : `${ico('volume-x', 'ico-sm')} Muet`}</button>
+          <button class="glass-btn sm" data-focus id="cc-mute">${state.tv.muted ? `${ico('volume-2', 'ico-sm')} ${t('unmute')}` : `${ico('volume-x', 'ico-sm')} ${t('muted')}`}</button>
           <button class="glass-btn sm" data-focus id="cc-vol-up">${ico('volume-2', 'ico-sm')} +5%</button>
         </div>
         ${sinks.length ? `
@@ -2731,45 +2857,47 @@
         ` : ''}
       </div>
 
-      <div class="cc-section">
-        <div class="cc-section-title">Mode Maison &amp; Lumières</div>
+      ${mode || modes || lights || ambilight ? `<div class="cc-section">
+        <div class="cc-section-title">${t('nav.maison')}${mode ? ` · ${esc(mode)}` : ''}</div>
+        ${modes ? `<div class="cc-chip-grid">${modes}</div>` : ''}
+        ${lights || ambilight ? `<div class="cc-chip-grid">
+          ${lights}
+          ${ambilight ? `<button class="glass-btn sm ${state.tv.ambilight_hue ? 'purple' : ''}" data-focus id="cc-ambilight">${ico('palette', 'ico-sm')} Ambilight · ${t(state.tv.ambilight_hue ? 'on' : 'off')}</button>` : ''}
+        </div>` : ''}
+      </div>` : ''}
+
+      ${modules().camera ? `<div class="cc-section">
+        <div class="cc-section-title">${esc(cameraTitle())}</div>
         <div class="cc-chip-grid">
-          ${modes.map((m) => `<button class="glass-btn sm ${curMode === m ? 'primary' : ''}" data-focus data-cc-mode="${esc(m)}">${esc(m)}</button>`).join('')}
+          <button class="glass-btn sm ${state.tv.pip_active ? 'primary' : ''}" data-focus id="cc-pip" ${privacyOn ? 'disabled' : ''}>${ico('pip', 'ico-sm')} ${t('camera.pip')}</button>
+          ${privacyEntity ? `<button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="cc-privacy">${ico(privacyOn ? 'eye-off' : 'eye', 'ico-sm')} ${t(privacyOn ? 'camera.privacyOn' : 'camera.privacyOff')}</button>` : ''}
         </div>
-        <div class="cc-chip-grid">
-          <button class="glass-btn sm ${salonOn ? 'teal' : ''}" data-focus id="cc-salon-toggle">${ico('lightbulb', 'ico-sm')} Salon</button>
-          <button class="glass-btn sm ${chambreOn ? 'teal' : ''}" data-focus id="cc-chambre-toggle">${ico('bed', 'ico-sm')} Chambre</button>
-          <button class="glass-btn sm ${state.tv.ambilight_hue ? 'purple' : ''}" data-focus id="cc-ambilight">${ico('palette', 'ico-sm')} Ambilight ${state.tv.ambilight_hue ? 'ON' : 'OFF'}</button>
-        </div>
-      </div>
+      </div>` : ''}
+
+      ${modules().airplay ? `<div class="cc-section">
+        <button class="glass-btn sm" data-focus id="cc-airplay">${ico('airplay', 'ico-sm')} AirPlay</button>
+      </div>` : ''}
+      ${modules().airplay || modules().gaming || modules().immich_kiosk ? `<div class="cc-section">
+        <button class="glass-btn sm" data-focus id="cc-close-extra">${ico('layout', 'ico-sm')} ${t('backToHub', { name: esc(document.title) })}</button>
+      </div>` : ''}
 
       <div class="cc-section">
-        <div class="cc-section-title">Caméra &amp; Sécurité</div>
-        <div class="cc-chip-grid">
-          <button class="glass-btn sm ${state.tv.pip_active ? 'primary' : ''}" data-focus id="cc-pip">${ico('pip', 'ico-sm')} Caméra PiP</button>
-          <button class="glass-btn sm ${privacyOn ? 'active' : ''}" data-focus id="cc-privacy">${privacyOn ? `${ico('eye-off', 'ico-sm')} Vie Privée ON` : `${ico('eye', 'ico-sm')} Vie Privée OFF`}</button>
-          <button class="glass-btn sm" data-focus id="cc-airplay">${ico('airplay', 'ico-sm')} AirPlay</button>
-          <button class="glass-btn sm" data-focus id="cc-close-extra">${ico('layout', 'ico-sm')} Retour Timoz TV</button>
-        </div>
-      </div>
-
-      <div class="cc-section">
-        <div class="cc-section-title">Minuterie de veille ${state.tv.sleep_timer_minutes ? `(${esc(state.tv.sleep_timer_minutes)}m)` : ''}</div>
+        <div class="cc-section-title">${t('sleep.timer')} ${state.tv.sleep_timer_minutes ? `(${esc(state.tv.sleep_timer_minutes)}m)` : ''}</div>
         <div class="cc-chip-grid">
           ${[0, 15, 30, 45, 60].map((m) => `
-            <button class="glass-btn sm ${state.tv.sleep_timer_minutes === m && !state.tv.sleep_at_end_of_episode ? 'primary' : ''}" data-focus data-sleep="${m}">${m === 0 ? 'Off' : `${m} min`}</button>
+            <button class="glass-btn sm ${state.tv.sleep_timer_minutes === m && !state.tv.sleep_at_end_of_episode ? 'primary' : ''}" data-focus data-sleep="${m}">${m === 0 ? t('off') : `${m} min`}</button>
           `).join('')}
-          <button class="glass-btn sm ${state.tv.sleep_at_end_of_episode ? 'primary' : ''}" data-focus id="cc-sleep-ep">Fin épisode</button>
+          <button class="glass-btn sm ${state.tv.sleep_at_end_of_episode ? 'primary' : ''}" data-focus id="cc-sleep-ep">${t('sleep.endEpisode')}</button>
         </div>
       </div>
 
       <div class="cc-section">
-        <div class="cc-section-title">Économiseur d'écran · ${esc(state.tv.screensaver_mode || 'Souvenirs Immich')}</div>
+        <div class="cc-section-title">${t('saver.title')} · ${t(`saver.${selectedSaverMode()}`)}</div>
         <div class="cc-chip-grid">
-          ${state.screensaver.modes.map((m) => `
-            <button class="glass-btn sm ${state.tv.screensaver_mode === m ? 'teal' : ''}" data-focus data-ss-mode="${esc(m)}">${esc(m)}</button>
+          ${saverModes.map((m) => `
+            <button class="glass-btn sm ${selectedSaverMode() === m ? 'teal' : ''}" data-focus data-ss-mode="${m}">${t(`saver.${m}`)}</button>
           `).join('')}
-          <button class="glass-btn sm primary" data-focus id="cc-launch-ss">${ico('sparkles', 'ico-sm')} Lancer maintenant</button>
+          <button class="glass-btn sm primary" data-focus id="cc-launch-ss">${ico('sparkles', 'ico-sm')} ${t('launchNow')}</button>
         </div>
       </div>
     `;
@@ -2782,22 +2910,18 @@
     cc.querySelectorAll('[data-sink]').forEach((b) => {
       b.onclick = () => apiPost('/api/audio/sink', { sink: b.dataset.sink });
     });
-    cc.querySelectorAll('[data-cc-mode]').forEach((b) => {
-      b.onclick = () => callHA('input_select', 'select_option', { entity_id: 'input_select.mode_maison', option: b.dataset.ccMode });
-    });
-    $('cc-salon-toggle').onclick = () => callHA('light', 'toggle', { entity_id: 'light.lampe' });
-    $('cc-chambre-toggle').onclick = () => callHA('light', 'toggle', { entity_id: 'light.plafond' });
-    $('cc-ambilight').onclick = () => apiPost('/api/tv/settings', { ambilight_hue: !state.tv.ambilight_hue });
-    $('cc-pip').onclick = () => togglePip(!state.tv.pip_active, 20, 'Caméra Salon');
-    $('cc-privacy').onclick = () => callHA('input_boolean', 'toggle', { entity_id: 'input_boolean.mode_vie_privee_salon' });
-    $('cc-airplay').onclick = () => { toggleControlCenter(false); switchTab('airplay'); };
-    $('cc-close-extra').onclick = () => apiPost('/api/tv/command', { command: 'close_extra_window' });
+    bind();
+    if ($('cc-ambilight')) $('cc-ambilight').onclick = () => apiPost('/api/tv/settings', { ambilight_hue: !state.tv.ambilight_hue });
+    if ($('cc-pip')) $('cc-pip').onclick = () => togglePip(!overlayVisible('pip-overlay'), 20);
+    if ($('cc-privacy')) $('cc-privacy').onclick = () => haAction(privacyEntity, 'toggle');
+    if ($('cc-airplay')) $('cc-airplay').onclick = () => { toggleControlCenter(false); switchTab('airplay'); };
+    if ($('cc-close-extra')) $('cc-close-extra').onclick = () => apiPost('/api/tv/command', { command: 'close_extra_window' });
     cc.querySelectorAll('[data-sleep]').forEach((b) => {
       b.onclick = () => apiPost('/api/tv/sleep_timer', { minutes: Number(b.dataset.sleep), end_of_episode: false });
     });
     $('cc-sleep-ep').onclick = () => apiPost('/api/tv/sleep_timer', { minutes: 0, end_of_episode: true });
     cc.querySelectorAll('[data-ss-mode]').forEach((b) => {
-      b.onclick = () => apiPost('/api/tv/settings', { screensaver_mode: b.dataset.ssMode });
+      b.onclick = () => apiPost('/api/tv/settings', { screensaver_mode: saverValues[b.dataset.ssMode] });
     });
     $('cc-launch-ss').onclick = () => { toggleControlCenter(false); startScreensaver(); };
   }
@@ -2827,7 +2951,12 @@
     setTimeout(() => toast.remove(), Math.max(2, duration) * 1000);
   }
 
-  function togglePip(show, duration = 18, title = 'Caméra Salon') {
+  function togglePip(show, duration = 18) {
+    if (!modules().camera) return;
+    if (show && cameraPrivacyOn()) {
+      showToast(t('camera.privacyOn'), t('camera.privateFeed'), 'amber', 4);
+      return;
+    }
     const box = $('pip-overlay');
     if (state.pipTimer) clearTimeout(state.pipTimer);
     if (!show) {
@@ -2836,12 +2965,9 @@
       pushTvState({ pip_active: false });
       return;
     }
-    if (haState('input_boolean.mode_vie_privee_salon', 'off') === 'on') {
-      showToast('Mode Vie Privée actif', 'Caméra salon masquée', 'amber', 4);
-      return;
-    }
-    $('pip-title').textContent = title;
-    $('pip-img').src = `/api/frigate/stream?t=${Date.now()}`;
+    $('pip-title').textContent = cameraTitle();
+    $('pip-img').alt = cameraTitle();
+    $('pip-img').src = cameraStream;
     box.classList.remove('hidden');
     pushTvState({ pip_active: true });
     $('pip-close').onclick = () => togglePip(false);
@@ -2854,7 +2980,7 @@
     const iconName = muted || vol === 0 ? 'volume-x' : (vol < 40 ? 'volume-1' : 'volume-2');
     $('volume-hud-icon').innerHTML = ico(iconName, 'ico-lg');
     $('volume-hud-fill').style.width = `${muted ? 0 : vol}%`;
-    $('volume-hud-val').textContent = muted ? 'Muet' : `${vol}%`;
+    $('volume-hud-val').textContent = muted ? t('muted') : `${vol}%`;
     $('volume-hud').classList.remove('hidden');
     if (state.volTimer) clearTimeout(state.volTimer);
     state.volTimer = setTimeout(() => $('volume-hud').classList.add('hidden'), 2200);
@@ -2862,8 +2988,8 @@
 
   function showAiOverlay(phase, query, reply) {
     const box = $('ai-overlay');
-    $('ai-query').textContent = query ? `« ${query} »` : 'Assistant Maison IA';
-    $('ai-reply').textContent = phase === 'thinking' ? 'Réflexion avec Ollama Maison…' : (reply || '');
+    $('ai-query').textContent = query ? `« ${query} »` : t('ha.assistant');
+    $('ai-reply').textContent = phase === 'thinking' ? t('thinking') : (reply || '');
     box.classList.remove('hidden');
     if (state.aiTimer) clearTimeout(state.aiTimer);
     if (phase !== 'thinking') {
@@ -2871,11 +2997,209 @@
     }
   }
 
+  const saverValues = {
+    memories: 'Immich Memories',
+    cinema: 'Cinema Posters',
+    clock: 'Ambient Clock',
+    fireplace: 'Fireplace',
+  };
+  const legacySaverValues = {
+    memories: 'Souvenirs Immich',
+    cinema: 'Affiches Cinéma',
+    clock: 'Horloge Ambiante',
+    fireplace: 'Cheminée',
+  };
+
+  function screensaverModes() {
+    return [...(modules().photos ? ['memories'] : []), ...(modules().jellyfin ? ['cinema'] : []), 'clock', 'fireplace'];
+  }
+
+  function selectedSaverMode(value = state.tv.screensaver_mode) {
+    const modes = screensaverModes();
+    return modes.find((mode) => mode === value || saverValues[mode] === value || legacySaverValues[mode] === value) || modes[0];
+  }
+
+  function stopFireplaceRenderer() {
+    if (state.screensaver.rafId) {
+      cancelAnimationFrame(state.screensaver.rafId);
+      state.screensaver.rafId = 0;
+    }
+    const canvas = $('screensaver-canvas');
+    if (canvas) {
+      canvas.classList.add('hidden');
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    const video = $('screensaver-video');
+    if (video) {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      video.classList.add('hidden');
+    }
+  }
+
+  function startFireplaceRenderer() {
+    const videoUrl = state.config?.screensaver?.fireplace_video_url;
+    const video = $('screensaver-video');
+    if (videoUrl && video) {
+      video.src = videoUrl;
+      video.classList.remove('hidden');
+      video.play().catch(() => {});
+      return;
+    }
+    const canvas = $('screensaver-canvas');
+    if (!canvas) return;
+    canvas.classList.remove('hidden');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = (canvas.width = Math.min(window.innerWidth || 1920, 1280));
+    const h = (canvas.height = Math.min(window.innerHeight || 1080, 720));
+    const cx = w * 0.52;
+    const baseY = h * 0.88;
+
+    const flames = Array.from({ length: 42 }, (_, i) => ({
+      x: cx + ((i / 41) - 0.5) * (w * 0.38),
+      baseW: 26 + (i % 5) * 9,
+      height: 120 + (i % 7) * 28,
+      speed: 1.8 + (i % 4) * 0.45,
+      phase: i * 0.65,
+      layer: i % 3,
+    }));
+
+    const sparks = Array.from({ length: 48 }, () => ({
+      x: cx + (Math.random() - 0.5) * (w * 0.36),
+      y: baseY - Math.random() * (h * 0.5),
+      vx: (Math.random() - 0.5) * 0.7,
+      vy: -(1.1 + Math.random() * 2.1),
+      size: 1.2 + Math.random() * 2.2,
+      life: Math.random(),
+    }));
+
+    const drawLogs = (pulse) => {
+      ctx.save();
+      ctx.lineCap = 'round';
+      const logs = [
+        [cx - w * 0.16, baseY + 18, cx + w * 0.12, baseY - 10, 26],
+        [cx + w * 0.17, baseY + 20, cx - w * 0.10, baseY - 16, 24],
+        [cx - w * 0.08, baseY + 28, cx + w * 0.08, baseY + 26, 22],
+      ];
+      for (const [x1, y1, x2, y2, lw] of logs) {
+        ctx.strokeStyle = '#1d120c';
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 98, 24, ${0.28 + pulse * 0.25})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x1 + 12, y1 - lw * 0.35);
+        ctx.lineTo(x2 - 12, y2 - lw * 0.35);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    const renderFrame = (nowMs) => {
+      if (!state.screensaver.active) return;
+      const sec = nowMs * 0.001;
+      const pulse = 0.5 + 0.5 * Math.sin(sec * 3.1);
+
+      // Crisp dark hearth background
+      ctx.fillStyle = '#070403';
+      ctx.fillRect(0, 0, w, h);
+
+      const hearthGlow = ctx.createRadialGradient(cx, baseY - 40, 20, cx, baseY - 40, w * 0.44);
+      hearthGlow.addColorStop(0, `rgba(255, 118, 28, ${0.34 + pulse * 0.08})`);
+      hearthGlow.addColorStop(0.45, 'rgba(154, 42, 10, 0.16)');
+      hearthGlow.addColorStop(1, 'rgba(7, 4, 3, 0)');
+      ctx.fillStyle = hearthGlow;
+      ctx.fillRect(0, 0, w, h);
+
+      // Ember bed
+      const ember = ctx.createRadialGradient(cx, baseY + 12, 10, cx, baseY + 12, w * 0.24);
+      ember.addColorStop(0, 'rgba(255, 184, 72, 0.92)');
+      ember.addColorStop(0.5, 'rgba(234, 88, 12, 0.65)');
+      ember.addColorStop(1, 'rgba(124, 24, 6, 0)');
+      ctx.fillStyle = ember;
+      ctx.beginPath();
+      ctx.ellipse(cx, baseY + 16, w * 0.22, 34, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawLogs(pulse);
+
+      // Sharp multi-layer flames
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const f of flames) {
+        const sway = Math.sin(sec * f.speed + f.phase) * 14 + Math.cos(sec * 1.4 + f.phase) * 6;
+        const fh = f.height * (0.82 + 0.24 * Math.sin(sec * (f.speed + 1.1) + f.phase));
+        const fx = f.x + sway * 0.35;
+        const fy = baseY + 8 + Math.sin(f.phase * 1.7) * 7;
+        const hw = f.baseW * 0.56;
+
+        const grad = ctx.createLinearGradient(fx, fy + 10, fx + sway, fy - fh);
+        if (f.layer === 0) {
+          grad.addColorStop(0, 'rgba(185, 28, 28, 0)');
+          grad.addColorStop(0.18, 'rgba(220, 38, 38, 0.72)');
+          grad.addColorStop(0.58, 'rgba(249, 115, 22, 0.52)');
+          grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+        } else if (f.layer === 1) {
+          grad.addColorStop(0, 'rgba(234, 88, 12, 0)');
+          grad.addColorStop(0.18, 'rgba(249, 115, 22, 0.78)');
+          grad.addColorStop(0.6, 'rgba(251, 191, 36, 0.58)');
+          grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        } else {
+          grad.addColorStop(0, 'rgba(251, 191, 36, 0)');
+          grad.addColorStop(0.16, 'rgba(254, 240, 138, 0.82)');
+          grad.addColorStop(0.54, 'rgba(253, 186, 116, 0.5)');
+          grad.addColorStop(1, 'rgba(251, 146, 60, 0)');
+        }
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy + 12);
+        ctx.bezierCurveTo(fx - hw * 1.15, fy + 4, fx - hw * 0.6, fy - fh * 0.45, fx + sway, fy - fh);
+        ctx.bezierCurveTo(fx + hw * 0.6, fy - fh * 0.45, fx + hw * 1.15, fy + 4, fx, fy + 12);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Crisp rising sparks
+      for (const s of sparks) {
+        s.x += s.vx + Math.sin(sec * 2.5 + s.y * 0.02) * 0.45;
+        s.y += s.vy;
+        s.life -= 0.008;
+        if (s.life <= 0 || s.y < baseY - h * 0.62) {
+          s.x = cx + (Math.random() - 0.5) * (w * 0.34);
+          s.y = baseY - 10 - Math.random() * 24;
+          s.life = 0.7 + Math.random() * 0.3;
+        }
+        ctx.fillStyle = `rgba(255, 214, 102, ${Math.max(0, s.life * 0.9)})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      state.screensaver.rafId = requestAnimationFrame(renderFrame);
+    };
+
+    state.screensaver.rafId = requestAnimationFrame(renderFrame);
+  }
+
   async function startScreensaver(modeOverride = null) {
-    const mode = modeOverride || state.tv.screensaver_mode || 'Souvenirs Immich';
+    const mode = selectedSaverMode(modeOverride || state.tv.screensaver_mode);
+    const request = ++state.screensaver.request;
     const ss = $('screensaver-overlay');
     const bg = $('screensaver-bg');
-    bg.classList.remove('screensaver-fireplace');
+    stopFireplaceRenderer();
+    ss.classList.remove('is-fireplace');
+    bg.classList.remove('screensaver-fireplace', 'hidden');
+    bg.style.background = '';
     bg.style.backgroundImage = '';
     $('ss-caption').textContent = '';
     state.screensaver.active = true;
@@ -2884,26 +3208,29 @@
 
     if (state.screensaver.timer) clearInterval(state.screensaver.timer);
 
-    if (mode === 'Cheminée') {
-      bg.classList.add('screensaver-fireplace');
-      $('ss-caption').textContent = 'Ambiance Cheminée';
+    if (mode === 'fireplace') {
+      ss.classList.add('is-fireplace');
+      bg.classList.add('hidden');
+      $('ss-caption').textContent = t('saver.fireplace');
+      startFireplaceRenderer();
       return;
     }
 
-    if (mode === 'Horloge Ambiante') {
+    if (mode === 'clock') {
       bg.style.background = 'radial-gradient(ellipse at 70% 25%, rgba(45, 212, 191, 0.25), transparent 55%), radial-gradient(ellipse at 25% 80%, rgba(56, 189, 248, 0.2), transparent 55%), #060910';
-      const evt = haState('sensor.maison_prochain_evenement', '');
-      const alm = haState('sensor.maison_prochain_reveil_lisible', '');
+      const br = haConfig().briefing || {};
+      const evt = haState(br.next_event_entity, '');
+      const alm = haState(br.next_alarm_entity, '');
       const parts = [];
-      if (evt && evt !== 'Aucun événement à venir') parts.push(`<span class="inline-meta">${ico('calendar', 'ico-sm')} ${esc(evt)}</span>`);
-      if (alm && alm !== 'Aucun réveil') parts.push(`<span class="inline-meta">${ico('alarm', 'ico-sm')} ${esc(alm)}</span>`);
+      if (evt) parts.push(`<span class="inline-meta">${ico('calendar', 'ico-sm')} ${esc(evt)}</span>`);
+      if (alm) parts.push(`<span class="inline-meta">${ico('alarm', 'ico-sm')} ${esc(alm)}</span>`);
       $('ss-caption').innerHTML = parts.join('<span>·</span>');
       return;
     }
 
     let slides = [];
-    if (mode === 'Affiches Cinéma' && state.homeData) {
-      slides = (state.homeData.hero || []).map((h) => ({
+    if (mode === 'cinema') {
+      slides = (state.homeData?.hero || []).map((h) => ({
         url: h.backdrop_url,
         caption: `${h.name}${h.year ? ` (${h.year})` : ''}`,
       })).filter((s) => s.url);
@@ -2912,7 +3239,7 @@
         const res = await apiGet('/api/immich/memories?size=24');
         slides = (res.assets || []).map((a) => ({
           url: a.preview_url,
-          caption: [a.date, a.location].filter(Boolean).join(' · ') || 'Souvenir Immich',
+          caption: [a.date, a.location].filter(Boolean).join(' · ') || t('photos.memory'),
         }));
       } catch (_) {}
     }
@@ -2920,6 +3247,7 @@
       slides = state.homeData.hero.map((h) => ({ url: h.backdrop_url, caption: h.name })).filter((s) => s.url);
     }
 
+    if (!state.screensaver.active || request !== state.screensaver.request) return;
     state.screensaver.slides = slides;
     state.screensaver.slideIdx = 0;
     const drawSlide = () => {
@@ -2939,7 +3267,11 @@
 
   function stopScreensaver() {
     if (!state.screensaver.active) return;
+    state.screensaver.request += 1;
     state.screensaver.active = false;
+    stopFireplaceRenderer();
+    $('screensaver-overlay').classList.remove('is-fireplace');
+    $('screensaver-bg').classList.remove('hidden');
     if (state.screensaver.timer) clearInterval(state.screensaver.timer);
     $('screensaver-overlay').classList.add('hidden');
     pushTvState({ screensaver_active: false });
@@ -2948,6 +3280,7 @@
   // Idle auto-screensaver watcher (5 minutes)
   setInterval(() => {
     if (
+      state.config &&
       !state.screensaver.active &&
       !state.player.open &&
       !state.keyboard &&
@@ -2962,13 +3295,44 @@
   // ---------------------------------------------------------------------------
   // Boot
   // ---------------------------------------------------------------------------
-  updateClock();
-  setInterval(updateClock, 10000);
-  initPlayerEvents();
-  connectWS();
-  renderHome();
-  ensureFocus();
-  loadHome();
-  loadLiveChannels();
-  loadLiveHealth();
+  async function boot() {
+    let cfg;
+    try {
+      cfg = await apiGet('/api/config');
+    } catch (error) {
+      cfg = {};
+      showToast(t('configurationUnavailable'), error.message, 'red');
+    }
+    state.config = {
+      ...cfg,
+      app: cfg.app || {},
+      modules: cfg.modules || {},
+      cinema: cfg.cinema || {},
+      youtube: cfg.youtube || {},
+      gaming: cfg.gaming || {},
+      camera: cfg.camera || {},
+      airplay: cfg.airplay || {},
+      music: cfg.music || {},
+      home_assistant: cfg.home_assistant || {},
+    };
+    window.TV_I18N.setLang(cfg.app?.language);
+    window.TV_I18N.applyDom(document);
+    document.title = state.config.app.name || 'TV Hub';
+    $('brand-name').textContent = document.title;
+    applyNavigation();
+    updateClock();
+    updateTopbarStatus();
+    setInterval(updateClock, 10000);
+    initPlayerEvents();
+    connectWS();
+    renderHome();
+    ensureFocus();
+    loadHome();
+    if (modules().iptv) {
+      loadLiveChannels();
+      loadLiveHealth();
+    }
+  }
+
+  boot();
 })();

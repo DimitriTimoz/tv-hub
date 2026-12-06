@@ -1,56 +1,83 @@
 #!/usr/bin/env bash
+# TV Hub kiosk launcher (labwc Wayland session).
+#
+# Configurable via environment variables:
+#   TV_HUB_DISPLAY_OUTPUT   DRM/Wayland output name   (default: HDMI-A-1)
+#   TV_HUB_URL              Backend base URL          (default: http://127.0.0.1:8099)
+#   TV_HUB_CHROMIUM_LANG    Chromium --lang value     (default: en-US)
+#   TV_HUB_AIRPLAY_NAME     AirPlay service name      (default: TV Hub)
+#   AUDIO_MODE              "hdmi" = force HDMI sink, "auto" = keep default (default: hdmi)
+#   TV_HUB_PROFILE_DIR      Chromium profile directory
+#                           (default: /var/lib/tv-hub/chromium-profile)
+#
+# The session is meant to run as a dedicated kiosk user, e.g.:
+#   KIOSK_USER=app-tv
 set -uo pipefail
 
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export PULSE_SERVER="unix:${XDG_RUNTIME_DIR}/pulse/native"
-AIRPLAY_STATE="${XDG_RUNTIME_DIR}/timoz-tv-airplay.json"
-WIN_CMD="${XDG_RUNTIME_DIR}/timoz-tv-window.cmd"
 
-# 1. Configure 1080p60 on HDMI-A-1 and ensure display is awake
-wlr-randr --output HDMI-A-1 --mode 1920x1080@60Hz >/dev/null 2>&1 || true
-wlopm --on HDMI-A-1 >/dev/null 2>&1 || true
+DISPLAY_OUTPUT="${TV_HUB_DISPLAY_OUTPUT:-HDMI-A-1}"
+TV_HUB_URL="${TV_HUB_URL:-http://127.0.0.1:8099}"
+CHROMIUM_LANG="${TV_HUB_CHROMIUM_LANG:-en-US}"
+AIRPLAY_NAME="${TV_HUB_AIRPLAY_NAME:-TV Hub}"
+AUDIO_MODE="${AUDIO_MODE:-hdmi}"
+PROFILE_DIR="${TV_HUB_PROFILE_DIR:-/var/lib/tv-hub/chromium-profile}"
 
-# 2. Wait for PipeWire/WirePlumber and select Toshiba HDMI audio sink
-for _ in $(seq 1 20); do
-    if pactl info >/dev/null 2>&1; then
-        HDMI_SINK="$(pactl list short sinks 2>/dev/null | awk '/hdmi/{print $2; exit}')"
-        if [[ -n "${HDMI_SINK:-}" ]]; then
-            pactl set-default-sink "$HDMI_SINK" >/dev/null 2>&1 || true
-            pactl set-sink-mute "$HDMI_SINK" 0 >/dev/null 2>&1 || true
-            VOL_PCT="$(pactl get-sink-volume "$HDMI_SINK" 2>/dev/null | grep -oE '[0-9]+%' | head -n1 | tr -d '%' || echo 60)"
-            if [[ "${VOL_PCT:-0}" -eq 0 ]]; then
-                pactl set-sink-volume "$HDMI_SINK" 60% >/dev/null 2>&1 || true
+AIRPLAY_STATE="${TV_HUB_AIRPLAY_STATUS:-${XDG_RUNTIME_DIR}/tv-hub-airplay.json}"
+WIN_CMD="${TV_HUB_WINDOW_CMD:-${XDG_RUNTIME_DIR}/tv-hub-window.cmd}"
+
+# 1. Configure 1080p60 on the display output and ensure the display is awake
+wlr-randr --output "$DISPLAY_OUTPUT" --mode 1920x1080@60Hz >/dev/null 2>&1 || true
+wlopm --on "$DISPLAY_OUTPUT" >/dev/null 2>&1 || true
+
+# 2. Wait for PipeWire/WirePlumber and select the HDMI audio sink
+if [[ "$AUDIO_MODE" == "hdmi" ]]; then
+    for _ in $(seq 1 20); do
+        if pactl info >/dev/null 2>&1; then
+            HDMI_SINK="$(pactl list short sinks 2>/dev/null | awk '/hdmi/{print $2; exit}')"
+            if [[ -n "${HDMI_SINK:-}" ]]; then
+                pactl set-default-sink "$HDMI_SINK" >/dev/null 2>&1 || true
+                pactl set-sink-mute "$HDMI_SINK" 0 >/dev/null 2>&1 || true
+                VOL_PCT="$(pactl get-sink-volume "$HDMI_SINK" 2>/dev/null | grep -oE '[0-9]+%' | head -n1 | tr -d '%' || echo 60)"
+                if [[ "${VOL_PCT:-0}" -eq 0 ]]; then
+                    pactl set-sink-volume "$HDMI_SINK" 60% >/dev/null 2>&1 || true
+                fi
+                break
             fi
-            break
         fi
-    fi
-    sleep 0.5
-done
+        sleep 0.5
+    done
+fi
 
-# 3. Wait for timoz-tv Docker backend to become healthy
+# 3. Wait for the TV Hub Docker backend to become healthy
 for _ in $(seq 1 60); do
-    if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/api/health', timeout=2)" >/dev/null 2>&1; then
+    if python3 -c "import urllib.request; urllib.request.urlopen('${TV_HUB_URL}/api/health', timeout=2)" >/dev/null 2>&1; then
         break
     fi
     sleep 1
 done
 
-# 4. AirPlay Mirroring receiver (UxPlay on port 7100, non-conflicting with shairport-sync RAOP)
+# 4. AirPlay mirroring receiver (UxPlay on port 7100, non-conflicting with
+#    the Shairport Sync RAOP port)
 run_airplay() {
     while true; do
-        printf '{"service_name":"Timoz TV","ready":true,"connected":false,"client_name":"","mode":"idle"}\n' > "$AIRPLAY_STATE"
-        uxplay -n "Timoz TV" -p 7100 -vs waylandsink -as pulsesink -nohold 2>&1 | while IFS= read -r line; do
+        printf '{"service_name":"%s","ready":true,"connected":false,"client_name":"","mode":"idle"}\n' "$AIRPLAY_NAME" > "$AIRPLAY_STATE"
+        uxplay -n "$AIRPLAY_NAME" -p 7100 -vs waylandsink -as pulsesink -nohold 2>&1 | while IFS= read -r line; do
             if [[ "$line" == *"raop_rtp_mirror starting"* ]] || [[ "$line" == *"Connection"* ]]; then
-                printf '{"service_name":"Timoz TV","ready":true,"connected":true,"client_name":"Apple AirPlay","mode":"mirror"}\n' > "$AIRPLAY_STATE"
+                printf '{"service_name":"%s","ready":true,"connected":true,"client_name":"Apple AirPlay","mode":"mirror"}\n' "$AIRPLAY_NAME" > "$AIRPLAY_STATE"
             elif [[ "$line" == *"raop_rtp_mirror stopping"* ]] || [[ "$line" == *"Disconnected"* ]] || [[ "$line" == *"teardown"* ]]; then
-                printf '{"service_name":"Timoz TV","ready":true,"connected":false,"client_name":"","mode":"idle"}\n' > "$AIRPLAY_STATE"
+                printf '{"service_name":"%s","ready":true,"connected":false,"client_name":"","mode":"idle"}\n' "$AIRPLAY_NAME" > "$AIRPLAY_STATE"
             fi
         done
         sleep 3
     done
 }
 
-# 5. Extra Wayland fullscreen window manager (Kyber Gaming / Immich Kiosk)
+# 5. Extra fullscreen Wayland window watcher (game streaming / photo kiosk).
+#    Commands are written as a single line to $WIN_CMD:
+#      OPEN_KYBER <url> | OPEN_KIOSK <url>  -> open URL in a kiosk window
+#      CLOSE_EXTRA                          -> close the extra window
 EXTRA_PID=""
 close_extra() {
     if [[ -n "${EXTRA_PID:-}" ]] && kill -0 "$EXTRA_PID" 2>/dev/null; then
@@ -77,7 +104,7 @@ run_window_watcher() {
                     --start-fullscreen \
                     --window-size=1920,1080 \
                     --password-store=basic \
-                    --lang=fr-FR \
+                    --lang="$CHROMIUM_LANG" \
                     --ozone-platform=wayland \
                     --enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoEncoder \
                     --disable-features=Translate,TranslateUI \
@@ -86,7 +113,7 @@ run_window_watcher() {
                     --no-first-run \
                     --no-default-browser-check \
                     --disable-infobars \
-                    --user-data-dir="/srv/docker/timoz-tv/chromium-profile/extra" \
+                    --user-data-dir="${PROFILE_DIR}/extra" \
                     "$ARG" >"${XDG_RUNTIME_DIR}/chromium-extra.log" 2>&1 &
                 EXTRA_PID=$!
             fi
@@ -95,16 +122,16 @@ run_window_watcher() {
     done
 }
 
-# 6. Primary Timoz TV Kiosk browser loop
+# 6. Primary TV Hub kiosk browser loop
 run_kiosk() {
-    rm -f /srv/docker/timoz-tv/chromium-profile/main/Singleton* /srv/docker/timoz-tv/chromium-profile/extra/Singleton* 2>/dev/null || true
+    rm -f "${PROFILE_DIR}/main/Singleton"* "${PROFILE_DIR}/extra/Singleton"* 2>/dev/null || true
     while true; do
         chromium \
             --kiosk \
             --start-fullscreen \
             --window-size=1920,1080 \
             --password-store=basic \
-            --lang=fr-FR \
+            --lang="$CHROMIUM_LANG" \
             --ozone-platform=wayland \
             --enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoEncoder \
             --disable-features=Translate,TranslateUI \
@@ -114,9 +141,9 @@ run_kiosk() {
             --disable-infobars \
             --disable-session-crashed-bubble \
             --overscroll-history-navigation=0 \
-            --user-agent="Timoz-TV-Kiosk/2.0 (Wayland)" \
-            --user-data-dir="/srv/docker/timoz-tv/chromium-profile/main" \
-            "http://127.0.0.1:8099/tv" >"${XDG_RUNTIME_DIR}/chromium-kiosk.log" 2>&1 || true
+            --user-agent="TV-Hub-Kiosk/2.0 (Wayland)" \
+            --user-data-dir="${PROFILE_DIR}/main" \
+            "${TV_HUB_URL}/tv" >"${XDG_RUNTIME_DIR}/chromium-kiosk.log" 2>&1 || true
         sleep 2
     done
 }
