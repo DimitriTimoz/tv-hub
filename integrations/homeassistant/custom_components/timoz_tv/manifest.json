@@ -1,0 +1,9 @@
+{
+  "domain": "timoz_tv",
+  "name": "Timoz TV",
+  "codeowners": ["@DimitriTimoz"],
+  "config_flow": true,
+  "documentation": "https://github.com/DimitriTimoz",
+  "iot_class": "local_push",
+  "version": "2.0.0"
+}

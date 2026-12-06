@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="fr" translate="no">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="google" content="notranslate" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Timoz TV</title>
+  <link rel="stylesheet" href="/tv/tv.css" />
+  <script src="/tv/vendor/hls.min.js"></script>
+</head>
+<body>
+  <div id="ambient-bg" class="ambient-bg"></div>
+  <div class="ambient-vignette"></div>
+
+  <!-- Top Floating Apple tvOS Navigation Bar -->
+  <header id="topbar" class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-dot"></span>
+      <span class="brand-name">Timoz <strong>TV</strong></span>
+    </div>
+
+    <nav id="nav-tabs" class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-focus data-nav-tab="home" data-tab="home">À la une</button>
+      <button class="nav-tab" data-focus data-nav-tab="livetv" data-tab="livetv">TV Direct</button>
+      <button class="nav-tab" data-focus data-nav-tab="cinema" data-tab="cinema">Cinéma</button>
+      <button class="nav-tab" data-focus data-nav-tab="music" data-tab="music">Musique</button>
+      <button class="nav-tab" data-focus data-nav-tab="photos" data-tab="photos">Photos</button>
+      <button class="nav-tab" data-focus data-nav-tab="gaming" data-tab="gaming">Jeux</button>
+      <button class="nav-tab" data-focus data-nav-tab="maison" data-tab="maison">Maison</button>
+      <button class="nav-tab" data-focus data-nav-tab="camera" data-tab="camera">Caméra</button>
+      <button class="nav-tab" data-focus data-nav-tab="youtube" data-tab="youtube">YouTube</button>
+    </nav>
+
+    <div class="topbar-status">
+      <div id="status-ha-chip" class="status-pill">
+        <span class="pill-dot" id="status-ha-dot"></span>
+        <span id="status-mode-label">Maison</span>
+      </div>
+      <div id="status-weather-chip" class="status-pill">
+        <span id="status-temp-label">—°</span>
+      </div>
+      <div id="status-audio-chip" class="status-pill">
+        <span id="status-audio-label">HDMI · 60%</span>
+      </div>
+      <div id="status-clock" class="status-clock">--:--</div>
+      <button id="btn-open-cc" class="cc-trigger" data-focus title="Centre de contrôle (C)">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M4 7h16M4 17h16"/>
+          <circle cx="9" cy="7" r="2.5" fill="currentColor"/>
+          <circle cx="15" cy="17" r="2.5" fill="currentColor"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content Stage -->
+  <main id="stage" class="stage">
+    <!-- HOME VIEW -->
+    <section id="view-home" class="view active"></section>
+
+    <!-- LIVE TV / IPTV VIEW -->
+    <section id="view-livetv" class="view"></section>
+
+    <!-- CINEMA VIEW -->
+    <section id="view-cinema" class="view"></section>
+
+    <!-- MUSIC VIEW -->
+    <section id="view-music" class="view"></section>
+
+    <!-- PHOTOS VIEW -->
+    <section id="view-photos" class="view"></section>
+
+    <!-- GAMING / KYBER VIEW -->
+    <section id="view-gaming" class="view"></section>
+
+    <!-- MAISON HUB VIEW -->
+    <section id="view-maison" class="view"></section>
+
+    <!-- CAMERA FRIGATE VIEW -->
+    <section id="view-camera" class="view"></section>
+
+    <!-- YOUTUBE VIEW -->
+    <section id="view-youtube" class="view"></section>
+
+    <!-- AIRPLAY VIEW -->
+    <section id="view-airplay" class="view"></section>
+  </main>
+
+  <!-- Mini Now Playing Audio Bar (when playing music/radio outside Music view) -->
+  <div id="mini-audio-bar" class="mini-audio-bar hidden">
+    <div class="mini-audio-art" id="mini-audio-art"></div>
+    <div class="mini-audio-meta">
+      <div class="mini-audio-title" id="mini-audio-title">—</div>
+      <div class="mini-audio-sub" id="mini-audio-sub">—</div>
+    </div>
+    <div class="mini-audio-eq"><span></span><span></span><span></span></div>
+    <button class="glass-btn sm" data-focus id="mini-audio-open">Ouvrir</button>
+    <button class="glass-btn sm" data-focus id="mini-audio-stop">Stop</button>
+  </div>
+
+  <!-- Item Detail Modal (Apple TV+ style) -->
+  <div id="detail-modal" class="overlay-fullscreen hidden"></div>
+
+  <!-- Video Player Overlay (Liquid Glass OSD + hls.js + Trickplay + Subtitles) -->
+  <div id="player-overlay" class="player-overlay hidden">
+    <video id="tv-video" playsinline crossorigin="anonymous"></video>
+    <canvas id="ambilight-canvas" width="16" height="9" class="hidden"></canvas>
+
+    <div id="player-osd" class="player-osd">
+      <div class="osd-top">
+        <button id="player-back" class="glass-btn" data-focus>← Retour</button>
+        <div class="osd-title-wrap">
+          <div id="osd-title" class="osd-title">—</div>
+          <div id="osd-subtitle" class="osd-subtitle">—</div>
+        </div>
+        <div class="osd-end-time" id="osd-end-time"></div>
+      </div>
+
+      <div id="player-trickplay" class="trickplay-bubble hidden">
+        <div id="trickplay-thumb" class="trickplay-thumb"></div>
+        <div id="trickplay-time" class="trickplay-time">00:00</div>
+      </div>
+
+      <div class="osd-bottom">
+        <div class="osd-progress-wrap" id="osd-progress-wrap">
+          <div class="osd-progress-track">
+            <div class="osd-progress-fill" id="osd-progress-fill"></div>
+          </div>
+          <div class="osd-times">
+            <span id="osd-time-cur">0:00</span>
+            <span id="osd-time-rem">-0:00</span>
+          </div>
+        </div>
+
+        <div class="osd-controls">
+          <div class="osd-ctrl-group">
+            <button id="osd-rew" class="glass-btn" data-focus>-10s</button>
+            <button id="osd-playpause" class="glass-btn primary" data-focus>Pause</button>
+            <button id="osd-fwd" class="glass-btn" data-focus>+10s</button>
+          </div>
+          <div class="osd-ctrl-group">
+            <button id="osd-audio-btn" class="glass-btn" data-focus>Audio</button>
+            <button id="osd-subs-btn" class="glass-btn" data-focus>Sous-titres</button>
+            <button id="osd-cinema-btn" class="glass-btn" data-focus>Ambiance Cinéma</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Track Picker Sub-panel -->
+    <div id="track-picker" class="track-picker hidden"></div>
+
+    <!-- Next Episode Card -->
+    <div id="next-ep-card" class="next-ep-card hidden"></div>
+  </div>
+
+  <!-- Fullscreen Ken Burns Photo Slideshow -->
+  <div id="slideshow-overlay" class="slideshow-overlay hidden">
+    <div id="slideshow-stage" class="slideshow-stage"></div>
+    <div class="slideshow-meta">
+      <div id="slideshow-date" class="slideshow-date"></div>
+      <div id="slideshow-location" class="slideshow-location"></div>
+    </div>
+    <div class="slideshow-controls">
+      <button id="slideshow-prev" class="glass-btn" data-focus>Précédent</button>
+      <button id="slideshow-pause" class="glass-btn" data-focus>Pause</button>
+      <button id="slideshow-next" class="glass-btn" data-focus>Suivant</button>
+      <button id="slideshow-close" class="glass-btn" data-focus>Fermer</button>
+    </div>
+  </div>
+
+  <!-- Control Center Right Drawer -->
+  <aside id="control-center" class="control-center hidden"></aside>
+
+  <!-- Camera Picture-in-Picture (PiP) Overlay -->
+  <div id="pip-overlay" class="pip-overlay hidden">
+    <div class="pip-header">
+      <span class="pip-live-dot"></span>
+      <span id="pip-title">Caméra Salon</span>
+      <button id="pip-close" class="pip-close" data-focus>✕</button>
+    </div>
+    <img id="pip-img" alt="Caméra Salon" />
+  </div>
+
+  <!-- Dynamic Island Toast Notification -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Volume HUD -->
+  <div id="volume-hud" class="volume-hud hidden">
+    <span id="volume-hud-icon">🔊</span>
+    <div class="volume-hud-bar"><div id="volume-hud-fill"></div></div>
+    <span id="volume-hud-val">60%</span>
+  </div>
+
+  <!-- AI Assistant Siri-like Overlay -->
+  <div id="ai-overlay" class="ai-overlay hidden">
+    <div class="ai-orb"></div>
+    <div class="ai-body">
+      <div id="ai-query" class="ai-query"></div>
+      <div id="ai-reply" class="ai-reply"></div>
+    </div>
+  </div>
+
+  <!-- Apple TV Screensaver -->
+  <div id="screensaver-overlay" class="screensaver-overlay hidden">
+    <div id="screensaver-bg" class="screensaver-bg"></div>
+    <div class="screensaver-vignette"></div>
+    <div id="screensaver-info" class="screensaver-info">
+      <div id="ss-clock" class="ss-clock">20:45</div>
+      <div id="ss-date" class="ss-date">Dimanche 6 décembre</div>
+      <div id="ss-meta" class="ss-meta">Salon 21,2°C · Extérieur 12°C</div>
+      <div id="ss-caption" class="ss-caption"></div>
+    </div>
+  </div>
+
+  <!-- Hidden global audio player for Radio & Music -->
+  <audio id="tv-audio" crossorigin="anonymous"></audio>
+
+  <script src="/tv/tv.js"></script>
+</body>
+</html>

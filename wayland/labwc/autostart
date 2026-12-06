@@ -1,8 +1,3 @@
 #!/bin/sh
-# Lance le daemon TV Hub et KDE Connect dans la session Wayland labwc
-
-if command -v kdeconnectd >/dev/null 2>&1; then
-  kdeconnectd &
-fi
-
-python3 -m tv_hub.server &
+# Lance la session graphique Timoz TV (PipeWire HDMI, Chromium VA-API, UxPlay AirPlay, Watcher Kyber/Kiosk)
+/usr/local/bin/timoz-tv-launch.sh &

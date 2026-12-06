@@ -1,0 +1,18 @@
+{
+  "name": "Timoz TV Remote",
+  "short_name": "Timoz TV",
+  "description": "Télécommande intelligente pour Timoz TV & Maison",
+  "start_url": "/remote/",
+  "scope": "/remote/",
+  "display": "standalone",
+  "background_color": "#06090f",
+  "theme_color": "#0b111c",
+  "icons": [
+    {
+      "src": "/remote/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

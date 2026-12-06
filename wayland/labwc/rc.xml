@@ -2,10 +2,24 @@
 <labwc_config>
   <core>
     <decoration>server</decoration>
+    <gap>0</gap>
   </core>
+  <theme>
+    <name>Clearlooks</name>
+    <cornerRadius>0</cornerRadius>
+  </theme>
   <windowRules>
     <windowRule identifier="*">
       <action name="Maximize"/>
+      <action name="Undecorate"/>
+    </windowRule>
+    <windowRule identifier="chromium*">
+      <action name="Maximize"/>
+      <action name="Undecorate"/>
+    </windowRule>
+    <windowRule title="*Wayland*">
+      <action name="Maximize"/>
+      <action name="Undecorate"/>
     </windowRule>
   </windowRules>
   <keyboard>

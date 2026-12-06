@@ -1,0 +1,1143 @@
+"""Timoz TV FastAPI backend: media proxy, IPTV, Seerr, Kyber Gaming, HA WebSocket bridge, and system control."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import json
+import time
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .ai_recommender import AIRecommender
+from .config import SCREENSAVER_MODES, WEB_DIR, contains_blocked_entity, load_secrets
+from .ha_bridge import BridgeHub
+from .immich_client import ImmichClient
+from .iptv_client import IPTVClient
+from .jellyfin_client import JellyfinClient
+from .kyber_client import KyberClient
+from .music_client import MusicClient
+from .seerr_client import SeerrClient
+from .system_control import (
+    adjust_volume,
+    get_airplay_status,
+    get_audio_status,
+    select_best_hdmi_sink_on_boot,
+    set_default_sink,
+    set_hdmi_power,
+    set_mute,
+    set_volume,
+)
+from .youtube_client import get_sponsorblock_segments, resolve_video_url, search_youtube
+
+
+class HAServiceReq(BaseModel):
+    domain: str
+    service: str
+    service_data: dict[str, Any] = {}
+    return_response: bool = False
+
+
+class AskAIReq(BaseModel):
+    text: str
+
+
+class ProgressReq(BaseModel):
+    item_id: str
+    media_source_id: str
+    play_session_id: str
+    position_seconds: float
+    is_paused: bool = False
+    event: str = "progress"
+
+
+class RecommendReq(BaseModel):
+    mood: str = ""
+
+
+class MusicCmdReq(BaseModel):
+    player_id: str
+    action: str
+    value: Any = None
+
+
+class YouTubeResolveReq(BaseModel):
+    url: str
+
+
+class SeerrRequestReq(BaseModel):
+    media_type: str
+    tmdb_id: int
+
+
+class VolumeReq(BaseModel):
+    volume: int | None = None
+    delta: int | None = None
+
+
+class MuteReq(BaseModel):
+    muted: bool | None = None
+
+
+class SinkReq(BaseModel):
+    sink: str
+
+
+class PowerReq(BaseModel):
+    on: bool
+
+
+class TVCommandReq(BaseModel):
+    command: str
+    data: dict[str, Any] = {}
+
+
+class ToastReq(BaseModel):
+    title: str
+    message: str = ""
+    icon: str = "mdi:bell-ring-outline"
+    color: str = "teal"
+    duration: int = 6
+
+
+class PipReq(BaseModel):
+    show: bool = True
+    duration: int = 18
+    title: str = "Caméra Salon"
+
+
+class SleepTimerReq(BaseModel):
+    minutes: int = 0
+    end_of_episode: bool = False
+
+
+class SettingsReq(BaseModel):
+    ambilight_hue: bool | None = None
+    screensaver_mode: str | None = None
+    cinema_auto_mode: bool | None = None
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    secrets_cfg = load_secrets()
+    jf_cfg = secrets_cfg.get("jellyfin", {})
+    jellyfin = JellyfinClient(jf_cfg)
+    immich = ImmichClient(secrets_cfg.get("immich", {}))
+    music = MusicClient(secrets_cfg.get("music_assistant", {}))
+    iptv = IPTVClient(secrets_cfg.get("bridge_token", ""))
+    seerr_cfg = secrets_cfg.get("seerr", {})
+    seerr = SeerrClient(seerr_cfg.get("url", "https://seerr.timoz.fr"), seerr_cfg.get("api_key", ""))
+    kyber_cfg = secrets_cfg.get("kyber", {})
+    kyber = KyberClient(
+        kyber_cfg.get("host", "192.168.1.14"),
+        kyber_cfg.get("stream_url", "https://192.168.1.14:8080"),
+        kyber_cfg.get("api_url", "https://192.168.1.14:8081"),
+    )
+    recommender = AIRecommender(secrets_cfg.get("ollama_url", "https://ollama.timoz.fr"), jellyfin)
+    frigate_http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=4.0))
+    hub = BridgeHub(secrets_cfg.get("bridge_token", ""))
+
+    app.state.secrets = secrets_cfg
+    app.state.jellyfin = jellyfin
+    app.state.immich = immich
+    app.state.music = music
+    app.state.iptv = iptv
+    app.state.seerr = seerr
+    app.state.kyber = kyber
+    app.state.recommender = recommender
+    app.state.frigate_http = frigate_http
+    app.state.frigate_url = secrets_cfg.get("frigate_url", "http://192.168.1.14:5000").rstrip("/")
+    app.state.hub = hub
+    app.state.jf_user = jf_cfg.get("username", "")
+    app.state.jf_pw = jf_cfg.get("password", "")
+
+    with contextlib.suppress(Exception):
+        await select_best_hdmi_sink_on_boot()
+    with contextlib.suppress(Exception):
+        await hub.refresh_system_telemetry()
+
+    async def housekeeping() -> None:
+        last_airplay_connected = False
+        tick = 0
+        while True:
+            await asyncio.sleep(2.0)
+            tick += 1
+            try:
+                end_ts = float(hub.tv_state.get("sleep_timer_end_ts") or 0.0)
+                if end_ts > 0 and time.time() >= end_ts:
+                    await dispatch_command(app, "power_off", {"reason": "Minuterie de veille"})
+                    await hub.update_tv_state({
+                        "sleep_timer_minutes": 0,
+                        "sleep_timer_end_ts": 0.0,
+                        "sleep_at_end_of_episode": False,
+                    })
+
+                airplay = get_airplay_status()
+                if airplay.get("connected") != last_airplay_connected:
+                    last_airplay_connected = bool(airplay.get("connected"))
+                    await hub.update_tv_state({
+                        "airplay": airplay,
+                        "source_type": "airplay" if last_airplay_connected else hub.tv_state.get("active_app", "home"),
+                        "title": f"AirPlay · {airplay.get('client_name') or 'Apple'}" if last_airplay_connected else hub.tv_state.get("title"),
+                    })
+                    if last_airplay_connected:
+                        await set_hdmi_power(True)
+                        await hub.broadcast_to_tv({
+                            "type": "toast",
+                            "title": "AirPlay connecté",
+                            "message": airplay.get("client_name") or "Recopie d'écran active",
+                            "icon": "mdi:apple-airplay",
+                            "color": "blue",
+                            "duration": 5,
+                        })
+
+                if tick % 3 == 0:
+                    prev = (
+                        hub.tv_state.get("volume"),
+                        hub.tv_state.get("muted"),
+                        hub.tv_state.get("active_audio_label"),
+                        hub.tv_state.get("power"),
+                    )
+                    await hub.refresh_system_telemetry()
+                    cur = (
+                        hub.tv_state.get("volume"),
+                        hub.tv_state.get("muted"),
+                        hub.tv_state.get("active_audio_label"),
+                        hub.tv_state.get("power"),
+                    )
+                    if cur != prev:
+                        await hub.broadcast_state()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
+    bg_task = asyncio.create_task(housekeeping())
+    try:
+        yield
+    finally:
+        bg_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await bg_task
+        await asyncio.gather(
+            jellyfin.close(),
+            immich.close(),
+            music.close(),
+            iptv.close(),
+            seerr.close(),
+            kyber.close(),
+            recommender.close(),
+            frigate_http.aclose(),
+            return_exceptions=True,
+        )
+
+
+app = FastAPI(title="Timoz TV", version="2.0.0", lifespan=lifespan)
+
+
+def _is_frigate_privacy_enabled(hub: BridgeHub) -> bool:
+    st = hub.ha_entities.get("input_boolean.mode_vie_privee_salon") or {}
+    return st.get("state") == "on"
+
+
+async def dispatch_command(app_inst: FastAPI, command: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Unified command router shared by HTTP, Mobile Remote, and Home Assistant bridge."""
+    hub: BridgeHub = app_inst.state.hub
+    kyber: KyberClient = app_inst.state.kyber
+    payload = data or {}
+
+    if command in ("power_on", "wake"):
+        res = await set_hdmi_power(True)
+        await hub.update_tv_state({"power": "on", "screensaver_active": False})
+        await hub.broadcast_to_tv({"type": "wake"})
+        return res
+
+    if command in ("power_off", "standby"):
+        kyber.send_window_command("CLOSE_EXTRA")
+        await hub.broadcast_to_tv({"type": "command", "command": "stop", "data": {}})
+        res = await set_hdmi_power(False)
+        await hub.update_tv_state({
+            "power": "standby",
+            "playback_state": "idle",
+            "screensaver_active": False,
+            "pip_active": False,
+        })
+        return res
+
+    if command == "power_toggle":
+        is_on = hub.tv_state.get("power") != "standby"
+        return await dispatch_command(app_inst, "power_off" if is_on else "power_on")
+
+    if command == "volume_set":
+        vol = int(payload.get("volume", 50))
+        st = await set_volume(vol)
+        await hub.update_tv_state({"volume": st["volume"], "muted": st["muted"]})
+        await hub.broadcast_to_tv({"type": "osd_volume", "volume": st["volume"], "muted": st["muted"]})
+        return st
+
+    if command in ("volume_up", "volume_down"):
+        delta = int(payload.get("delta") or (5 if command == "volume_up" else -5))
+        st = await adjust_volume(delta)
+        await hub.update_tv_state({"volume": st["volume"], "muted": st["muted"]})
+        await hub.broadcast_to_tv({"type": "osd_volume", "volume": st["volume"], "muted": st["muted"]})
+        return st
+
+    if command == "mute":
+        muted = payload.get("muted")
+        st = await set_mute(muted if isinstance(muted, bool) else None)
+        await hub.update_tv_state({"volume": st["volume"], "muted": st["muted"]})
+        await hub.broadcast_to_tv({"type": "osd_volume", "volume": st["volume"], "muted": st["muted"]})
+        return st
+
+    if command == "set_audio_output":
+        sink_target = str(payload.get("sink") or "auto")
+        st = await set_default_sink(sink_target)
+        await hub.update_tv_state({
+            "audio_output": st["active_label"],
+            "active_audio_label": st["active_label"],
+            "audio_sinks": st["sinks"],
+            "volume": st["volume"],
+            "muted": st["muted"],
+        })
+        await hub.broadcast_to_tv({
+            "type": "toast",
+            "title": "Sortie audio",
+            "message": st["active_label"],
+            "icon": "mdi:speaker-wireless",
+            "color": "blue",
+            "duration": 4,
+        })
+        return st
+
+    if command == "set_ambilight":
+        enabled = bool(payload.get("enabled", False))
+        await hub.update_tv_state({"ambilight_hue": enabled})
+        return {"ambilight_hue": enabled}
+
+    if command == "set_screensaver_mode":
+        mode = str(payload.get("mode") or "Souvenirs Immich")
+        if mode not in SCREENSAVER_MODES:
+            mode = SCREENSAVER_MODES[0]
+        await hub.update_tv_state({"screensaver_mode": mode})
+        return {"screensaver_mode": mode}
+
+    if command == "set_sleep_timer":
+        mins = max(0, min(240, int(payload.get("minutes", 0))))
+        end_ep = bool(payload.get("end_of_episode", False))
+        end_ts = (time.time() + mins * 60.0) if mins > 0 else 0.0
+        await hub.update_tv_state({
+            "sleep_timer_minutes": mins,
+            "sleep_timer_end_ts": end_ts,
+            "sleep_at_end_of_episode": end_ep,
+        })
+        msg = "Fin d'épisode" if end_ep else (f"Extinction dans {mins} min" if mins > 0 else "Minuterie désactivée")
+        await hub.broadcast_to_tv({
+            "type": "toast",
+            "title": "Minuterie de veille",
+            "message": msg,
+            "icon": "mdi:timer-outline",
+            "color": "purple",
+            "duration": 4,
+        })
+        return {"sleep_timer_minutes": mins, "sleep_at_end_of_episode": end_ep}
+
+    if command == "show_toast":
+        await hub.broadcast_to_tv({
+            "type": "toast",
+            "title": str(payload.get("title") or "Maison"),
+            "message": str(payload.get("message") or ""),
+            "icon": str(payload.get("icon") or "mdi:home-assistant"),
+            "color": str(payload.get("color") or "teal"),
+            "duration": int(payload.get("duration") or 6),
+        })
+        return {"ok": True}
+
+    if command == "show_camera_pip":
+        if _is_frigate_privacy_enabled(hub) and payload.get("show", True):
+            await hub.broadcast_to_tv({
+                "type": "toast",
+                "title": "Mode Vie Privée actif",
+                "message": "Caméra salon masquée",
+                "icon": "mdi:eye-off-outline",
+                "color": "amber",
+                "duration": 4,
+            })
+            return {"ok": False, "reason": "privacy_mode"}
+        show = bool(payload.get("show", True))
+        await hub.update_tv_state({"pip_active": show})
+        await hub.broadcast_to_tv({
+            "type": "camera_pip",
+            "show": show,
+            "duration": int(payload.get("duration") or 18),
+            "title": str(payload.get("title") or "Caméra Salon"),
+        })
+        return {"ok": True}
+
+    if command == "kyber_launch":
+        if hub.tv_state.get("power") == "standby":
+            await set_hdmi_power(True)
+            await hub.update_tv_state({"power": "on"})
+        await kyber.start()
+        kyber.send_window_command(f"OPEN_KYBER {kyber.stream_url}")
+        await hub.update_tv_state({
+            "active_app": "gaming",
+            "source_type": "gaming",
+            "title": "Kyber Gaming · RTX 4060",
+            "subtitle": "Streaming PC 1080p60",
+            "playback_state": "playing",
+        })
+        return {"ok": True, "stream_url": kyber.stream_url}
+
+    if command == "kyber_exit":
+        kyber.send_window_command("CLOSE_EXTRA")
+        if payload.get("stop_container", True):
+            with contextlib.suppress(Exception):
+                await kyber.stop()
+        await hub.update_tv_state({
+            "active_app": "gaming",
+            "source_type": "home",
+            "title": "Timoz TV",
+            "subtitle": "Prêt",
+            "playback_state": "idle",
+        })
+        return {"ok": True}
+
+    if command == "immich_kiosk_open":
+        if hub.tv_state.get("power") == "standby":
+            await set_hdmi_power(True)
+            await hub.update_tv_state({"power": "on"})
+        kyber.send_window_command("OPEN_KIOSK http://127.0.0.1:3000")
+        return {"ok": True}
+
+    if command == "close_extra_window":
+        kyber.send_window_command("CLOSE_EXTRA")
+        return {"ok": True}
+
+    if command == "play_url":
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            return {"ok": False, "error": "URL manquante"}
+        if hub.tv_state.get("power") == "standby":
+            await set_hdmi_power(True)
+            await hub.update_tv_state({"power": "on"})
+        if any(ext in url.lower() for ext in (".mp3", ".aac", ".m4a", ".flac", "icecast", "somafm", "infomaniak")):
+            await hub.broadcast_to_tv({
+                "type": "play_audio_stream",
+                "title": payload.get("title") or "Flux audio",
+                "subtitle": payload.get("subtitle") or "",
+                "stream_url": url,
+                "artwork_url": payload.get("artwork_url") or "",
+            })
+            return {"ok": True, "mode": "audio"}
+        resolved = await resolve_video_url(url)
+        await hub.broadcast_to_tv({"type": "play_web_video", "video": resolved})
+        return {"ok": True, "video": resolved}
+
+    if command == "play_jellyfin":
+        item_id = str(payload.get("item_id") or "").strip()
+        if not item_id:
+            return {"ok": False, "error": "item_id manquant"}
+        if hub.tv_state.get("power") == "standby":
+            await set_hdmi_power(True)
+            await hub.update_tv_state({"power": "on"})
+        await hub.broadcast_to_tv({"type": "play_jellyfin", "item_id": item_id})
+        return {"ok": True}
+
+    if command == "launch_app":
+        kyber.send_window_command("CLOSE_EXTRA")
+        if hub.tv_state.get("power") == "standby":
+            await set_hdmi_power(True)
+            await hub.update_tv_state({"power": "on"})
+        app_name = str(payload.get("app") or "home")
+        await hub.broadcast_to_tv({"type": "launch_app", "app": app_name, "data": payload})
+        return {"ok": True, "app": app_name}
+
+    if command == "ask_ai":
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return {"ok": False}
+        return await run_ai_voice_query(app_inst, text)
+
+    if hub.tv_state.get("power") == "standby" and command in (
+        "home", "back", "select", "up", "down", "left", "right", "play", "play_pause", "control_center", "screensaver"
+    ):
+        await set_hdmi_power(True)
+        await hub.update_tv_state({"power": "on"})
+
+    await hub.broadcast_to_tv({"type": "command", "command": command, "data": payload})
+    return {"ok": True}
+
+
+async def run_ai_voice_query(app_inst: FastAPI, text: str) -> dict[str, Any]:
+    """Forward natural-language request to Home Assistant Ollama Maison conversation agent."""
+    hub: BridgeHub = app_inst.state.hub
+    await hub.broadcast_to_tv({"type": "ai_overlay", "state": "thinking", "query": text, "reply": ""})
+    await hub.broadcast_to_remotes({"type": "ai_overlay", "state": "thinking", "query": text, "reply": ""})
+    try:
+        res = await hub.call_ha_service(
+            "conversation",
+            "process",
+            {"agent_id": "conversation.ollama_maison", "language": "fr", "text": text},
+            return_response=True,
+        )
+        speech = ""
+        if isinstance(res, dict):
+            speech = (
+                ((res.get("response") or {}).get("speech") or {}).get("plain") or {}
+            ).get("speech") or ""
+        reply = speech or "Commande exécutée."
+    except Exception as exc:
+        reply = f"Assistant indisponible : {exc}"
+
+    await hub.broadcast_to_tv({"type": "ai_overlay", "state": "reply", "query": text, "reply": reply})
+    await hub.broadcast_to_remotes({"type": "ai_overlay", "state": "reply", "query": text, "reply": reply})
+    return {"query": text, "reply": reply}
+
+
+# ---------------------------------------------------------------------------
+# Health & State
+# ---------------------------------------------------------------------------
+@app.get("/")
+async def root_redirect(request: Request):
+    ua = (request.headers.get("user-agent") or "").lower()
+    if "timoz-tv-kiosk" in ua:
+        return RedirectResponse("/tv")
+    return RedirectResponse("/remote")
+
+
+@app.get("/api/health")
+async def api_health():
+    hub: BridgeHub = app.state.hub
+    return {
+        "status": "ok",
+        "ha_connected": hub.ha_ws is not None,
+        "power": hub.tv_state.get("power"),
+        "playback_state": hub.tv_state.get("playback_state"),
+        "active_app": hub.tv_state.get("active_app"),
+        "audio_output": hub.tv_state.get("active_audio_label"),
+        "airplay": hub.tv_state.get("airplay"),
+    }
+
+
+@app.get("/api/state")
+async def api_state():
+    hub: BridgeHub = app.state.hub
+    with contextlib.suppress(Exception):
+        await hub.refresh_system_telemetry()
+    return {
+        "tv": hub.tv_state,
+        "ha_entities": hub.get_public_ha_entities(),
+        "screensaver_modes": list(SCREENSAVER_MODES),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Home Assistant Bridge API
+# ---------------------------------------------------------------------------
+@app.get("/api/ha/state")
+async def api_ha_state():
+    hub: BridgeHub = app.state.hub
+    return {"connected": hub.ha_ws is not None, "entities": hub.get_public_ha_entities()}
+
+
+@app.post("/api/ha/service")
+async def api_ha_service(req: HAServiceReq):
+    blocked = contains_blocked_entity(req.service_data)
+    if blocked:
+        raise HTTPException(status_code=403, detail=f"Entité strictement protégée : {blocked}")
+    hub: BridgeHub = app.state.hub
+    try:
+        res = await hub.call_ha_service(req.domain, req.service, req.service_data, req.return_response)
+        return {"ok": True, "result": res}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/ha/ask")
+async def api_ha_ask(req: AskAIReq):
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Texte vide")
+    return await run_ai_voice_query(app, req.text.strip())
+
+
+# ---------------------------------------------------------------------------
+# Jellyfin Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/jellyfin/home")
+async def api_jellyfin_home():
+    jf: JellyfinClient = app.state.jellyfin
+    return await jf.get_home()
+
+
+@app.get("/api/jellyfin/library")
+async def api_jellyfin_library(
+    media_type: str = "All",
+    filter_mode: str = "all",
+    genre: str = "",
+    query: str = "",
+    limit: int = Query(default=60, ge=1, le=200),
+    start: int = Query(default=0, ge=0),
+):
+    jf: JellyfinClient = app.state.jellyfin
+    return await jf.get_library(media_type, filter_mode, genre, query, limit, start)
+
+
+@app.get("/api/jellyfin/genres")
+async def api_jellyfin_genres():
+    jf: JellyfinClient = app.state.jellyfin
+    return {"genres": await jf.get_genres()}
+
+
+@app.get("/api/jellyfin/item/{item_id}")
+async def api_jellyfin_item(item_id: str):
+    jf: JellyfinClient = app.state.jellyfin
+    return await jf.get_item_detail(item_id)
+
+
+@app.get("/api/jellyfin/play/{item_id}")
+async def api_jellyfin_play(
+    item_id: str,
+    audio_index: int | None = None,
+    subtitle_index: int | None = None,
+):
+    jf: JellyfinClient = app.state.jellyfin
+    return await jf.get_playback_session(item_id, audio_index, subtitle_index)
+
+
+@app.get("/api/jellyfin/hls/{item_id}/{subpath:path}")
+async def api_jellyfin_hls(item_id: str, subpath: str, request: Request):
+    jf: JellyfinClient = app.state.jellyfin
+    qs = request.url.query
+    body, ct = await jf.proxy_hls(item_id, subpath, qs)
+    return Response(content=body, media_type=ct)
+
+
+@app.get("/api/jellyfin/direct/{item_id}")
+async def api_jellyfin_direct(item_id: str, request: Request, MediaSourceId: str = ""):
+    jf: JellyfinClient = app.state.jellyfin
+    range_hdr = request.headers.get("range")
+    upstream = await jf.stream_direct(item_id, MediaSourceId or item_id, range_hdr)
+    pass_headers = {}
+    for hdr in ("content-type", "content-length", "content-range", "accept-ranges"):
+        if hdr in upstream.headers:
+            pass_headers[hdr] = upstream.headers[hdr]
+
+    async def gen():
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    return StreamingResponse(gen(), status_code=upstream.status_code, headers=pass_headers)
+
+
+@app.get("/api/jellyfin/subtitles/{item_id}/{source_id}/{index}.vtt")
+async def api_jellyfin_subtitles(item_id: str, source_id: str, index: int):
+    jf: JellyfinClient = app.state.jellyfin
+    data = await jf.get_subtitles_vtt(item_id, source_id, index)
+    return Response(content=data, media_type="text/vtt; charset=utf-8")
+
+
+@app.get("/api/jellyfin/image/{item_id}/{img_type}")
+async def api_jellyfin_image(item_id: str, img_type: str, w: int = 800, tag: str = ""):
+    jf: JellyfinClient = app.state.jellyfin
+    try:
+        data, ct = await jf.get_image(item_id, img_type, w, tag)
+        return Response(content=data, media_type=ct, headers={"Cache-Control": "public, max-age=86400"})
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail="Image non trouvée") from exc
+
+
+@app.get("/api/jellyfin/trickplay/{item_id}/{width}/{index}.jpg")
+async def api_jellyfin_trickplay(item_id: str, width: int, index: int):
+    jf: JellyfinClient = app.state.jellyfin
+    try:
+        data, ct = await jf.get_trickplay_tile(item_id, width, index)
+        return Response(content=data, media_type=ct, headers={"Cache-Control": "public, max-age=86400"})
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail="Trickplay indisponible") from exc
+
+
+@app.post("/api/jellyfin/progress")
+async def api_jellyfin_progress(req: ProgressReq):
+    jf: JellyfinClient = app.state.jellyfin
+    with contextlib.suppress(Exception):
+        await jf.report_progress(
+            req.item_id,
+            req.media_source_id,
+            req.play_session_id,
+            req.position_seconds,
+            req.is_paused,
+            req.event,
+        )
+    return {"ok": True}
+
+
+@app.post("/api/jellyfin/recommend")
+async def api_jellyfin_recommend(req: RecommendReq):
+    rec: AIRecommender = app.state.recommender
+    return await rec.recommend(req.mood)
+
+
+# ---------------------------------------------------------------------------
+# IPTV Direct (Live French Channels)
+# ---------------------------------------------------------------------------
+@app.get("/api/iptv/channels")
+async def api_iptv_channels():
+    iptv: IPTVClient = app.state.iptv
+    return {"channels": iptv.list_channels()}
+
+
+@app.get("/api/iptv/channel/{channel_id}.m3u8")
+async def api_iptv_channel(channel_id: str):
+    iptv: IPTVClient = app.state.iptv
+    ch = iptv.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Chaîne inconnue")
+    try:
+        body, ct = await iptv.fetch_and_rewrite(ch["url"])
+        return Response(content=body, media_type=ct, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Flux indisponible : {exc}") from exc
+
+
+@app.get("/api/iptv/proxy")
+async def api_iptv_proxy(url: str, sig: str):
+    iptv: IPTVClient = app.state.iptv
+    if not iptv.verify_signed(url, sig):
+        raise HTTPException(status_code=403, detail="Signature invalide")
+    try:
+        body, ct = await iptv.fetch_and_rewrite(url)
+        return Response(content=body, media_type=ct, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Seerr (Discover & Request Movies / TV)
+# ---------------------------------------------------------------------------
+@app.get("/api/seerr/status")
+async def api_seerr_status():
+    seerr: SeerrClient = app.state.seerr
+    return await seerr.get_status()
+
+
+@app.get("/api/seerr/discover")
+async def api_seerr_discover(q: str = ""):
+    seerr: SeerrClient = app.state.seerr
+    if q.strip():
+        return await seerr.search(q, app.state.jf_user, app.state.jf_pw)
+    return await seerr.get_trending(app.state.jf_user, app.state.jf_pw)
+
+
+@app.post("/api/seerr/request")
+async def api_seerr_request(req: SeerrRequestReq):
+    seerr: SeerrClient = app.state.seerr
+    try:
+        res = await seerr.request_media(req.media_type, req.tmdb_id, app.state.jf_user, app.state.jf_pw)
+        return {"ok": True, "request": res}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Kyber Gaming (Ryzen RTX 4060 Cloud Gaming)
+# ---------------------------------------------------------------------------
+@app.get("/api/kyber/status")
+async def api_kyber_status():
+    kyber: KyberClient = app.state.kyber
+    return await kyber.get_status()
+
+
+@app.post("/api/kyber/start")
+async def api_kyber_start():
+    kyber: KyberClient = app.state.kyber
+    try:
+        return await kyber.start()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/kyber/stop")
+async def api_kyber_stop():
+    kyber: KyberClient = app.state.kyber
+    try:
+        return await kyber.stop()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/kyber/launch")
+async def api_kyber_launch():
+    try:
+        return await dispatch_command(app, "kyber_launch", {})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/kyber/exit")
+async def api_kyber_exit(stop_container: bool = True):
+    return await dispatch_command(app, "kyber_exit", {"stop_container": stop_container})
+
+
+# ---------------------------------------------------------------------------
+# Immich Photos Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/immich/albums")
+async def api_immich_albums():
+    im: ImmichClient = app.state.immich
+    return {"albums": await im.get_albums()}
+
+
+@app.get("/api/immich/albums/{album_id}")
+async def api_immich_album_assets(album_id: str, limit: int = 80):
+    im: ImmichClient = app.state.immich
+    return await im.get_album_assets(album_id, limit)
+
+
+@app.get("/api/immich/memories")
+async def api_immich_memories(size: int = Query(default=24, ge=1, le=60)):
+    im: ImmichClient = app.state.immich
+    return {"assets": await im.get_random_memories(size)}
+
+
+@app.get("/api/immich/image/{asset_id}")
+async def api_immich_image(asset_id: str, size: str = "preview"):
+    im: ImmichClient = app.state.immich
+    try:
+        data, ct = await im.get_image(asset_id, size)
+        return Response(content=data, media_type=ct, headers={"Cache-Control": "public, max-age=3600"})
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail="Photo non trouvée") from exc
+
+
+# ---------------------------------------------------------------------------
+# Music Assistant, Radios & Lyrics
+# ---------------------------------------------------------------------------
+@app.get("/api/music/overview")
+async def api_music_overview():
+    mc: MusicClient = app.state.music
+    return await mc.get_overview()
+
+
+@app.post("/api/music/command")
+async def api_music_command(req: MusicCmdReq):
+    mc: MusicClient = app.state.music
+    res = await mc.player_command(req.player_id, req.action, req.value)
+    return {"ok": True, "result": res}
+
+
+@app.get("/api/music/lyrics")
+async def api_music_lyrics(artist: str = "", title: str = "", album: str = "", duration: int = 0):
+    mc: MusicClient = app.state.music
+    return await mc.get_lyrics(artist, title, album, duration)
+
+
+# ---------------------------------------------------------------------------
+# YouTube / Web Video + SponsorBlock
+# ---------------------------------------------------------------------------
+@app.get("/api/youtube/search")
+async def api_youtube_search(q: str = "", limit: int = 12):
+    return {"items": await search_youtube(q, limit)}
+
+
+@app.get("/api/youtube/sponsorblock/{video_id}")
+async def api_youtube_sponsorblock(video_id: str):
+    return {"segments": await get_sponsorblock_segments(video_id)}
+
+
+@app.post("/api/youtube/resolve")
+async def api_youtube_resolve(req: YouTubeResolveReq):
+    try:
+        return await resolve_video_url(req.url)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/youtube/play")
+async def api_youtube_play(req: YouTubeResolveReq):
+    try:
+        return await dispatch_command(app, "play_url", {"url": req.url})
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Frigate Salon Camera Proxy (respects mode_vie_privee_salon)
+# ---------------------------------------------------------------------------
+@app.get("/api/frigate/snapshot")
+async def api_frigate_snapshot():
+    hub: BridgeHub = app.state.hub
+    if _is_frigate_privacy_enabled(hub):
+        raise HTTPException(status_code=403, detail="Mode Vie Privée actif")
+    http: httpx.AsyncClient = app.state.frigate_http
+    resp = await http.get(f"{app.state.frigate_url}/api/salon/latest.jpg", params={"h": 720})
+    resp.raise_for_status()
+    return Response(content=resp.content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/frigate/stream")
+async def api_frigate_stream():
+    hub: BridgeHub = app.state.hub
+    if _is_frigate_privacy_enabled(hub):
+        raise HTTPException(status_code=403, detail="Mode Vie Privée actif")
+
+    async def mjpeg_frames():
+        http: httpx.AsyncClient = app.state.frigate_http
+        while not _is_frigate_privacy_enabled(hub):
+            try:
+                resp = await http.get(f"{app.state.frigate_url}/api/salon/latest.jpg", params={"h": 720})
+                if resp.status_code == 200 and resp.content:
+                    frame = resp.content
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                        + frame
+                        + b"\r\n"
+                    )
+            except Exception:
+                pass
+            await asyncio.sleep(0.28)
+
+    return StreamingResponse(
+        mjpeg_frames(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Hardware & TV Control Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/audio/sinks")
+async def api_audio_sinks():
+    return await get_audio_status()
+
+
+@app.post("/api/audio/volume")
+async def api_audio_volume(req: VolumeReq):
+    if req.volume is not None:
+        return await dispatch_command(app, "volume_set", {"volume": req.volume})
+    return await dispatch_command(app, "volume_up", {"delta": req.delta or 0})
+
+
+@app.post("/api/audio/mute")
+async def api_audio_mute(req: MuteReq):
+    return await dispatch_command(app, "mute", {"muted": req.muted})
+
+
+@app.post("/api/audio/sink")
+async def api_audio_sink(req: SinkReq):
+    return await dispatch_command(app, "set_audio_output", {"sink": req.sink})
+
+
+@app.post("/api/tv/power")
+async def api_tv_power(req: PowerReq):
+    return await dispatch_command(app, "power_on" if req.on else "power_off")
+
+
+@app.post("/api/tv/command")
+async def api_tv_command(req: TVCommandReq):
+    return await dispatch_command(app, req.command, req.data)
+
+
+@app.post("/api/tv/toast")
+async def api_tv_toast(req: ToastReq):
+    return await dispatch_command(app, "show_toast", req.model_dump())
+
+
+@app.post("/api/tv/pip")
+async def api_tv_pip(req: PipReq):
+    return await dispatch_command(app, "show_camera_pip", req.model_dump())
+
+
+@app.post("/api/tv/sleep_timer")
+async def api_tv_sleep_timer(req: SleepTimerReq):
+    return await dispatch_command(app, "set_sleep_timer", req.model_dump())
+
+
+@app.post("/api/tv/settings")
+async def api_tv_settings(req: SettingsReq):
+    hub: BridgeHub = app.state.hub
+    patch: dict[str, Any] = {}
+    if req.ambilight_hue is not None:
+        patch["ambilight_hue"] = req.ambilight_hue
+    if req.screensaver_mode is not None and req.screensaver_mode in SCREENSAVER_MODES:
+        patch["screensaver_mode"] = req.screensaver_mode
+    if patch:
+        await hub.update_tv_state(patch)
+    return hub.tv_state
+
+
+# ---------------------------------------------------------------------------
+# WebSockets: /ws/ha-bridge, /ws/tv, /ws/remote
+# ---------------------------------------------------------------------------
+@app.websocket("/ws/ha-bridge")
+async def ws_ha_bridge(ws: WebSocket):
+    await ws.accept()
+    hub: BridgeHub = app.state.hub
+    try:
+        raw_auth = await asyncio.wait_for(ws.receive_text(), timeout=8.0)
+        auth_msg = json.loads(raw_auth)
+        token = str(auth_msg.get("token") or "")
+        if auth_msg.get("type") != "auth" or not hub.bridge_token or not hmac.compare_digest(token, hub.bridge_token):
+            await ws.close(code=4001)
+            return
+    except Exception:
+        await ws.close(code=4001)
+        return
+
+    hub.ha_ws = ws
+    with contextlib.suppress(Exception):
+        await hub.refresh_system_telemetry()
+    await ws.send_text(json.dumps({"type": "auth_ok", "state": hub.tv_state}, ensure_ascii=False))
+    await hub.broadcast_state()
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            if mtype == "ha_snapshot":
+                await hub.update_ha_entities(msg.get("entities") or {}, replace=True)
+            elif mtype == "ha_state_changed":
+                eid = msg.get("entity_id")
+                state_obj = msg.get("state")
+                if eid and isinstance(state_obj, dict):
+                    await hub.update_ha_entities({eid: state_obj}, replace=False)
+            elif mtype == "rpc_result":
+                hub.handle_ha_rpc_result(
+                    str(msg.get("id") or ""),
+                    bool(msg.get("ok")),
+                    msg.get("result"),
+                    str(msg.get("error") or ""),
+                )
+            elif mtype == "ha_command":
+                cmd = str(msg.get("command") or "")
+                data = msg.get("data") or {}
+                if cmd:
+                    await dispatch_command(app, cmd, data)
+            elif mtype == "ping":
+                await ws.send_text('{"type":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        if hub.ha_ws is ws:
+            hub.ha_ws = None
+            await hub.update_tv_state({"ha_connected": False})
+
+
+@app.websocket("/ws/tv")
+async def ws_tv(ws: WebSocket):
+    await ws.accept()
+    hub: BridgeHub = app.state.hub
+    hub.tv_clients.add(ws)
+    with contextlib.suppress(Exception):
+        await hub.refresh_system_telemetry()
+    await ws.send_text(json.dumps({
+        "type": "init",
+        "state": hub.tv_state,
+        "ha_entities": hub.get_public_ha_entities(),
+    }, ensure_ascii=False))
+    try:
+        while True:
+            raw = await ws.receive_text()
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            if mtype == "tv_state_update":
+                patch = msg.get("patch") or {}
+                if isinstance(patch, dict):
+                    allowed = {
+                        "playback_state", "active_app", "source_type", "title", "subtitle",
+                        "series_name", "season_number", "episode_number", "media_content_id",
+                        "artwork_url", "duration", "position", "audio_index", "subtitle_index",
+                        "audio_tracks", "subtitle_tracks", "screensaver_active", "pip_active",
+                    }
+                    clean_patch = {k: v for k, v in patch.items() if k in allowed}
+                    if (
+                        hub.tv_state.get("sleep_at_end_of_episode")
+                        and hub.tv_state.get("playback_state") == "playing"
+                        and clean_patch.get("playback_state") == "idle"
+                        and msg.get("ended_naturally")
+                    ):
+                        await dispatch_command(app, "power_off", {"reason": "Fin d'épisode"})
+                        clean_patch["sleep_at_end_of_episode"] = False
+                    if clean_patch:
+                        await hub.update_tv_state(clean_patch)
+            elif mtype == "ping":
+                await ws.send_text('{"type":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        hub.tv_clients.discard(ws)
+
+
+@app.websocket("/ws/remote")
+async def ws_remote(ws: WebSocket):
+    await ws.accept()
+    hub: BridgeHub = app.state.hub
+    hub.remote_clients.add(ws)
+    with contextlib.suppress(Exception):
+        await hub.refresh_system_telemetry()
+    await ws.send_text(json.dumps({
+        "type": "init",
+        "state": hub.tv_state,
+        "ha_entities": hub.get_public_ha_entities(),
+    }, ensure_ascii=False))
+    try:
+        while True:
+            raw = await ws.receive_text()
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            if mtype == "command":
+                cmd = str(msg.get("command") or "")
+                data = msg.get("data") or {}
+                if cmd:
+                    await dispatch_command(app, cmd, data)
+            elif mtype == "text_input":
+                await hub.broadcast_to_tv({"type": "text_input", "text": str(msg.get("text") or "")})
+            elif mtype == "ping":
+                await ws.send_text('{"type":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        hub.remote_clients.discard(ws)
+
+
+# ---------------------------------------------------------------------------
+# Static Web UIs: /tv and /remote
+# ---------------------------------------------------------------------------
+@app.get("/tv")
+@app.get("/tv/")
+async def serve_tv_index():
+    return FileResponse(WEB_DIR / "tv" / "index.html")
+
+
+@app.get("/remote")
+@app.get("/remote/")
+async def serve_remote_index():
+    return FileResponse(WEB_DIR / "remote" / "index.html")
+
+
+if (WEB_DIR / "tv").exists():
+    app.mount("/tv", StaticFiles(directory=str(WEB_DIR / "tv"), html=True), name="tv_static")
+if (WEB_DIR / "remote").exists():
+    app.mount("/remote", StaticFiles(directory=str(WEB_DIR / "remote"), html=True), name="remote_static")

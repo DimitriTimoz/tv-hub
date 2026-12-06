@@ -1,0 +1,80 @@
+show_toast:
+  name: Afficher une notification sur la TV
+  description: Affiche une pilule toast Liquid Glass en haut de la TV.
+  fields:
+    title:
+      name: Titre
+      required: true
+      selector:
+        text:
+    message:
+      name: Message
+      required: false
+      selector:
+        text:
+    color:
+      name: Couleur
+      default: teal
+      selector:
+        select:
+          options: [teal, blue, purple, amber, red, green]
+    duration:
+      name: Durée (secondes)
+      default: 6
+      selector:
+        number:
+          min: 2
+          max: 30
+
+show_camera_pip:
+  name: Afficher la caméra Salon en PiP
+  description: Ouvre ou ferme la fenêtre flottante caméra Frigate sur la TV.
+  fields:
+    show:
+      name: Afficher
+      default: true
+      selector:
+        boolean:
+    duration:
+      name: Durée d'affichage (secondes)
+      default: 18
+      selector:
+        number:
+          min: 5
+          max: 120
+    title:
+      name: Titre
+      default: Caméra Salon
+      selector:
+        text:
+
+launch_app:
+  name: Ouvrir une application sur la TV
+  description: Bascule Timoz TV vers une vue ou un mode spécifique.
+  fields:
+    app:
+      name: Application
+      required: true
+      selector:
+        select:
+          options: [home, livetv, cinema, music, photos, gaming, maison, camera, youtube, airplay, screensaver]
+
+play_url:
+  name: Lire une URL vidéo ou audio sur la TV
+  description: Résout une URL YouTube/vidéo (yt-dlp) ou un flux radio et le lance sur la TV.
+  fields:
+    url:
+      name: URL
+      required: true
+      selector:
+        text:
+
+ask_ai:
+  name: Poser une question IA sur la TV
+  description: Exécute une commande vocale/texte avec Ollama Maison et l'affiche à l'écran.
+  fields:
+    text:
+      name: Demande
+      required: true
+      selector:
+        text:

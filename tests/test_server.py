@@ -1,94 +1,95 @@
-"""Unit tests for TV Hub config, controller, and HTTP endpoints."""
+"""Unit tests for Timoz TV FastAPI backend, safety guardrails, IPTV, and SponsorBlock."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-import threading
+import os
+import tempfile
 import unittest
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
-from tv_hub.config import load_config
-from tv_hub.server import TvHubServer, is_valid_http_url
-from tv_hub.wayland import ProcessController, build_chromium_command
+from fastapi.testclient import TestClient
+
+# Point backend config paths to an isolated temp directory for tests
+_TMP = tempfile.mkdtemp(prefix="timoz-tv-test-")
+os.environ["TIMOZ_TV_BASE_DIR"] = _TMP
+os.environ["TIMOZ_TV_SECRETS_PATH"] = str(Path(_TMP) / "secrets.json")
+os.environ["TIMOZ_TV_STATE_PATH"] = str(Path(_TMP) / "state.json")
+os.environ["TIMOZ_TV_CACHE_DIR"] = str(Path(_TMP) / "cache")
+os.environ["TIMOZ_TV_AIRPLAY_STATUS"] = str(Path(_TMP) / "airplay.json")
+os.environ["TIMOZ_TV_WINDOW_CMD"] = str(Path(_TMP) / "window.cmd")
+os.environ["TIMOZ_TV_WEB_DIR"] = str(Path(__file__).resolve().parent.parent / "web")
+
+from app.config import contains_blocked_entity  # noqa: E402
+from app.server import app  # noqa: E402
 
 
-class TvHubTests(unittest.TestCase):
+class TimozTvTests(unittest.TestCase):
     def setUp(self) -> None:
-        example = Path(__file__).resolve().parent.parent / "config" / "config.example.json"
-        self.config = load_config(example)
-        self.controller = ProcessController(self.config, dry_run=True)
-        self.server = TvHubServer(self.config, self.controller, bind_address=("127.0.0.1", 0))
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self._p1 = patch("app.server.select_best_hdmi_sink_on_boot", new=AsyncMock(return_value={}))
+        self._p2 = patch("app.server.get_audio_status", new=AsyncMock(return_value={
+            "default_sink": "hdmi",
+            "volume": 60,
+            "muted": False,
+            "active_label": "TV Toshiba (HDMI)",
+            "sinks": [],
+        }))
+        self._p1.start()
+        self._p2.start()
+        self.client_ctx = TestClient(app)
+        self.client = self.client_ctx.__enter__()
 
     def tearDown(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.client_ctx.__exit__(None, None, None)
+        self._p1.stop()
+        self._p2.stop()
 
-    def _request(
-        self, method: str, path: str, body: dict[str, object] | None = None
-    ) -> tuple[int, dict[str, object]]:
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if body is not None else {}
-        req = Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=headers, method=method)
-        try:
-            with urlopen(req, timeout=3) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except HTTPError as err:
-            return err.code, json.loads(err.read().decode("utf-8"))
+    def test_health_and_state(self) -> None:
+        r = self.client.get("/api/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["status"], "ok")
 
-    def test_config_and_chromium_flags(self) -> None:
-        self.assertIn("kyber", self.config.modes)
-        self.assertIn("jellyfin", self.config.modes)
-        cmd = build_chromium_command(self.config, "https://ha.timoz.fr")
-        self.assertIn("--kiosk", cmd)
-        self.assertIn("--ozone-platform=wayland", cmd)
-        self.assertEqual(cmd[-1], "https://ha.timoz.fr")
+        st = self.client.get("/api/state")
+        self.assertEqual(st.status_code, 200)
+        self.assertIn("tv", st.json())
+        self.assertIn("screensaver_modes", st.json())
 
-    def test_remote_html_served(self) -> None:
-        with urlopen(f"http://127.0.0.1:{self.port}/", timeout=3) as resp:
-            self.assertEqual(resp.status, 200)
-            html = resp.read().decode("utf-8")
-            self.assertIn("TV Hub", html)
-            self.assertIn("Kyber Gaming", html)
+    def test_web_interfaces_served(self) -> None:
+        tv = self.client.get("/tv")
+        self.assertEqual(tv.status_code, 200)
+        self.assertIn("Timoz", tv.text)
 
-    def test_switch_mode_and_health(self) -> None:
-        code, payload = self._request("POST", "/mode/kyber")
-        self.assertEqual(code, 200)
-        self.assertEqual(payload["active_mode"], "kyber")
+        rem = self.client.get("/remote")
+        self.assertEqual(rem.status_code, 200)
+        self.assertIn("Télécommande", rem.text)
 
-        code, health = self._request("GET", "/health")
-        self.assertEqual(code, 200)
-        self.assertEqual(health["active_mode"], "kyber")
+    def test_switch_lit_is_strictly_blocked(self) -> None:
+        self.assertEqual(contains_blocked_entity({"entity_id": "switch.lit"}), "switch.lit")
+        self.assertEqual(contains_blocked_entity({"entity_id": ["light.lampe", "switch.lit"]}), "switch.lit")
+        self.assertIsNone(contains_blocked_entity({"entity_id": "light.lampe"}))
 
-    def test_unknown_mode_returns_404(self) -> None:
-        code, _ = self._request("POST", "/mode/nonexistent")
-        self.assertEqual(code, 404)
+        resp = self.client.post(
+            "/api/ha/service",
+            json={"domain": "switch", "service": "turn_off", "service_data": {"entity_id": "switch.lit"}},
+        )
+        self.assertEqual(resp.status_code, 403)
 
-    def test_open_url_validation(self) -> None:
-        self.assertTrue(is_valid_http_url("https://stream.timoz.fr"))
-        self.assertFalse(is_valid_http_url("file:///etc/passwd"))
+    def test_iptv_channels_and_signed_proxy_validation(self) -> None:
+        res = self.client.get("/api/iptv/channels")
+        self.assertEqual(res.status_code, 200)
+        channels = res.json()["channels"]
+        self.assertGreaterEqual(len(channels), 15)
+        self.assertTrue(any(c["id"] == "france2" for c in channels))
 
-        code, _ = self._request("POST", "/url", {"url": "javascript:alert(1)"})
-        self.assertEqual(code, 400)
+        bad_proxy = self.client.get("/api/iptv/proxy?url=https://example.com/a.m3u8&sig=invalid")
+        self.assertEqual(bad_proxy.status_code, 403)
 
-        code, payload = self._request("POST", "/url", {"url": "https://ha.timoz.fr"})
-        self.assertEqual(code, 200)
-        self.assertEqual(payload["active_mode"], "custom")
-        self.assertEqual(payload["active_url"], "https://ha.timoz.fr")
-
-    def test_display_power_toggle(self) -> None:
-        code, payload = self._request("POST", "/display/off")
-        self.assertEqual(code, 200)
-        self.assertEqual(payload["display_power"], "off")
-        self.assertEqual(payload["active_mode"], "idle")
-
-        code, payload = self._request("POST", "/display/on")
-        self.assertEqual(code, 200)
-        self.assertEqual(payload["display_power"], "on")
+    def test_tv_settings_persistence(self) -> None:
+        r = self.client.post("/api/tv/settings", json={"ambilight_hue": True, "screensaver_mode": "Horloge Ambiante"})
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["ambilight_hue"])
+        self.assertEqual(data["screensaver_mode"], "Horloge Ambiante")
 
 
 if __name__ == "__main__":

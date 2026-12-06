@@ -1,22 +1,22 @@
-# TV Hub
+# Timoz TV
 
-Orchestrateur **Wayland (`labwc`) + Chromium VA-API + Télécommande Web mobile** pour transformer un mini-PC / NUC Linux branché en HDMI en Smart TV domotique légère, sans installer d'environnement de bureau lourd.
+Système Smart TV ultra-moderne style **Apple tvOS Liquid Glass** (100 % Dockerisé + session Wayland `labwc` VA-API), profondément interconnecté avec **Home Assistant** et l'écosystème Homelab.
 
-## Ce que ça gère
-- **Modes plein écran** : Dashboard Home Assistant, **Jellyfin**, **Kyber Gaming** (WebTransport/HTTPS), **Immich Kiosk**, **Kodi**, ou toute URL à la volée (`POST /url`).
-- **Télécommande Web mobile-first** (`http://<ip-nuc>:8765/`) : changement de mode, lecture/pause (`playerctl`), volume PipeWire (`wpctl`/`pactl`), mise en veille/réveil HDMI (`wlopm`).
-- **Intégration Home Assistant** : [tv_hub_package.yaml](integrations/homeassistant/tv_hub_package.yaml) pour piloter la TV depuis l'app Home Assistant Companion ou des automatisations (mode Cinéma, veille la nuit, pop-up caméra).
-- **Contrôle curseur/clavier téléphone** : compatible **KDE Connect** dans la session `labwc`.
+## Architecture
+- **Conteneur principal `timoz-tv` (`app/server.py`, port `8099`)** :
+  - **Cinéma (Jellyfin)** : bibliothèque complète, reprise, pistes Audio/Sous-titres VTT, Trickplay, transcodage NVENC 1080p, recommandations IA locales (`Qwen3.5`).
+  - **Découvrir & Demander (Seerr)** : tendances & demandes en 1 clic vers Radarr / Sonarr.
+  - **TV Direct (IPTV FR)** : chaînes françaises publiques & gratuites en direct HLS sans CORS.
+  - **YouTube + SponsorBlock** : lecture 1080p sans publicité via `yt-dlp` avec saut automatique des sponsors.
+  - **Musique (Music Assistant + Radios Hi-Fi + LRCLIB)** : radios françaises/world, lecteurs Music Assistant, paroles synchronisées.
+  - **Photos (Immich + Immich Kiosk)** : albums, diaporama Ken Burns et mode cadre photo dédié.
+  - **Jeux (Kyber Gaming RTX 4060)** : démarrage/arrêt à la demande du conteneur Ryzen et streaming 1080p60 plein écran.
+  - **Maison & Sécurité (Home Assistant + Frigate)** : pont WebSocket temps réel `/ws/ha-bridge`, contrôle Hue + Ambilight dynamique, météo, climat, santé Garmin, briefing IA, caméra salon live + PiP automatique sur alerte, assistant vocal IA style Siri.
+  - **AirPlay** : `tv-airplay` (Shairport-Sync audio vers HDMI) + `uxplay` (recopie d'écran macOS/iOS).
+- **Télécommande Mobile PWA (`/remote`)** : pavé tactile Apple TV avec retour haptique, D-Pad, clavier live, dictée vocale IA Maison, envoi d'URL vidéo et contrôle luminaire/audio.
+- **Intégration Native HA (`integrations/homeassistant/custom_components/timoz_tv`)** : expose `media_player.timoz_tv`, `remote.timoz_tv`, `switch.timoz_tv_*`, `select.timoz_tv_*`, `number.timoz_tv_sleep_timer`, `sensor.timoz_tv_current_app` et les services `timoz_tv.*`.
 
-## Structure
-- `tv_hub/` : serveur HTTP Python (stdlib pure, zéro dépendance pip) et contrôleur Wayland.
-- `config/config.example.json` : configuration des modes et sortie HDMI (`HDMI-A-1`).
-- `wayland/labwc/` : configuration et autostart Wayland minimal.
-- `systemd/tv-hub-session.service` : unité systemd pour démarrer la session TV isolée sous l'utilisateur `tv`.
-- `scripts/install-debian.sh` : installation idempotente sur Debian 12/13.
-
-## Développement & Tests
+## Tests
 ```bash
-python3 -m tv_hub.server --dry-run --config config/config.example.json
 python3 -m unittest discover -s tests -v
 ```

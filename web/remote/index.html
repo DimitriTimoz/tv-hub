@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="fr" translate="no">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="google" content="notranslate" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#080d16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/remote/manifest.json" />
+  <link rel="icon" href="/remote/icon.svg" type="image/svg+xml" />
+  <title>Télécommande · Timoz TV</title>
+  <link rel="stylesheet" href="/remote/remote.css" />
+</head>
+<body>
+  <div class="remote-shell">
+    <!-- Header -->
+    <header class="r-header">
+      <div class="r-brand">
+        <span class="r-dot" id="r-conn-dot"></span>
+        <div>
+          <div class="r-title">Timoz TV</div>
+          <div class="r-sub" id="r-status-sub">Connexion…</div>
+        </div>
+      </div>
+      <div class="r-head-actions">
+        <a href="/tv" class="r-pill-btn" title="Ouvrir l'écran TV">TV UI</a>
+        <button id="r-power-btn" class="r-icon-btn danger" title="Veille / Allumer">⏻</button>
+      </div>
+    </header>
+
+    <!-- Now Playing Strip -->
+    <section id="r-now-playing" class="r-card">
+      <div class="r-np-top">
+        <div class="r-np-art" id="r-np-art">📺</div>
+        <div class="r-np-meta">
+          <div class="r-np-title" id="r-np-title">Prêt</div>
+          <div class="r-np-sub" id="r-np-sub">Accueil · HDMI</div>
+        </div>
+        <button id="r-pip-btn" class="r-pill-btn" title="Caméra Salon PiP">📹 PiP</button>
+      </div>
+      <div id="r-seek-row" class="r-seek-row hidden">
+        <input id="r-seek-slider" type="range" min="0" max="100" value="0" />
+        <div class="r-seek-times">
+          <span id="r-pos-txt">0:00</span>
+          <span id="r-dur-txt">0:00</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Apple TV Style Touchpad + Mode Switch -->
+    <section class="r-pad-wrap">
+      <div class="r-pad-modes">
+        <button id="r-mode-touch" class="r-seg active">Pavé tactile</button>
+        <button id="r-mode-dpad" class="r-seg">Boutons D-Pad</button>
+        <button id="r-cc-btn" class="r-seg">Centre de contrôle</button>
+      </div>
+
+      <div id="r-touchpad" class="r-touchpad">
+        <div class="r-touch-hint">Glisser pour naviguer · Toucher pour OK</div>
+      </div>
+
+      <div id="r-dpad" class="r-dpad hidden">
+        <div></div>
+        <button class="r-dpad-btn" data-cmd="up">▲</button>
+        <div></div>
+        <button class="r-dpad-btn" data-cmd="left">◀</button>
+        <button class="r-dpad-btn ok" data-cmd="select">OK</button>
+        <button class="r-dpad-btn" data-cmd="right">▶</button>
+        <div></div>
+        <button class="r-dpad-btn" data-cmd="down">▼</button>
+        <div></div>
+      </div>
+    </section>
+
+    <!-- Transport & Primary Apple TV Keys -->
+    <section class="r-controls-grid">
+      <button class="r-btn" data-cmd="back">← Retour</button>
+      <button class="r-btn" id="r-home-btn">⌂ Accueil</button>
+      <button class="r-btn" id="r-mic-btn">🎙️ IA Maison</button>
+
+      <button class="r-btn" data-cmd="seek_relative" data-delta="-10">↺ -10s</button>
+      <button class="r-btn primary" data-cmd="play_pause">⏯ Lecture</button>
+      <button class="r-btn" data-cmd="seek_relative" data-delta="10">+10s ↻</button>
+
+      <button class="r-btn" id="r-vol-down">🔉 -5%</button>
+      <button class="r-btn" id="r-mute-btn">🔇 Muet</button>
+      <button class="r-btn" id="r-vol-up">🔊 +5%</button>
+    </section>
+
+    <!-- Volume & Audio Sink + Salon Light -->
+    <section class="r-card r-sliders">
+      <div class="r-slider-row">
+        <span>🔊 Volume TV</span>
+        <input id="r-vol-slider" type="range" min="0" max="100" value="60" />
+        <span id="r-vol-val" class="r-val">60%</span>
+      </div>
+      <div class="r-slider-row">
+        <span>💡 Lampe Salon</span>
+        <input id="r-light-slider" type="range" min="0" max="100" value="0" />
+        <span id="r-light-val" class="r-val">Off</span>
+      </div>
+      <div id="r-sink-chips" class="r-chips"></div>
+    </section>
+
+    <!-- Live Keyboard + Send YouTube URL + Ask AI -->
+    <section class="r-card r-input-card">
+      <div class="r-input-row">
+        <input id="r-text-input" type="text" placeholder="Clavier live TV ou question IA…" autocomplete="off" />
+        <button id="r-ask-btn" class="r-pill-btn teal">✨ IA</button>
+      </div>
+      <div class="r-input-row">
+        <input id="r-url-input" type="url" placeholder="Coller un lien YouTube / vidéo web…" autocomplete="off" />
+        <button id="r-url-btn" class="r-pill-btn">Envoyer ▶</button>
+      </div>
+      <div id="r-ai-reply" class="r-ai-reply hidden"></div>
+    </section>
+
+    <!-- Quick App & HA Scene Launchers -->
+    <section class="r-card">
+      <div class="r-section-lbl">Applications &amp; Ambiances</div>
+      <div class="r-apps-grid">
+        <button class="r-app-btn" data-app="home">🏠 À la une</button>
+        <button class="r-app-btn" data-app="livetv">📺 TV Direct</button>
+        <button class="r-app-btn" data-app="cinema">🎬 Cinéma</button>
+        <button class="r-app-btn" data-app="music">🎵 Musique</button>
+        <button class="r-app-btn" data-app="photos">🖼️ Photos</button>
+        <button class="r-app-btn" data-app="gaming">🎮 Jeux RTX</button>
+        <button class="r-app-btn" data-app="maison">🏡 Maison</button>
+        <button class="r-app-btn" data-app="camera">📹 Caméra</button>
+        <button class="r-app-btn" data-app="youtube">▶️ YouTube</button>
+        <button class="r-app-btn" data-app="airplay">📡 AirPlay</button>
+        <button class="r-app-btn" id="r-kiosk-btn">✨ Kiosk</button>
+        <button class="r-app-btn" id="r-kyber-exit-btn">⏹ Stop Jeu</button>
+      </div>
+      <div class="r-chips" style="margin-top:10px;">
+        <button class="r-pill-btn" data-ha-script="routine_cinema">🎬 Mode Cinéma</button>
+        <button class="r-pill-btn" data-ha-script="routine_detente">🛋️ Détente</button>
+        <button class="r-pill-btn" data-ha-script="routine_bonne_nuit">🌙 Bonne Nuit</button>
+        <button class="r-pill-btn" id="r-ambilight-btn">🌈 Ambilight</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="/remote/remote.js"></script>
+</body>
+</html>
