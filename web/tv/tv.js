@@ -2,6 +2,10 @@
 (() => {
   'use strict';
 
+  if (/(?:TV-Hub|Timoz-TV)-Kiosk\//.test(window.navigator?.userAgent || '')) {
+    document.documentElement.classList.add('tv-kiosk');
+  }
+
   const state = {
     config: null,
     tab: 'home',
@@ -1754,6 +1758,19 @@
     ensureFocus();
   }
 
+  function selectSubtitleTrack(video, index) {
+    const tracks = Array.from(video.querySelectorAll('track[data-subtitle-index]'));
+    for (const track of tracks) {
+      track.default = false;
+      track.track.mode = 'disabled';
+    }
+    const selected = tracks.find((track) => Number(track.dataset.subtitleIndex) === index);
+    if (selected) {
+      selected.default = true;
+      selected.track.mode = 'showing';
+    }
+  }
+
   function startPlayerWithSession(session, resumeOverride = null) {
     const p = state.player;
     const previous = p.session;
@@ -1778,6 +1795,12 @@
     zap?.setAttribute('aria-expanded', 'false');
     for (const id of ['osd-rew', 'osd-fwd', 'osd-audio-btn', 'osd-subs-btn']) {
       $(id).classList.toggle('hidden', Boolean(session.is_live));
+    }
+
+    const subtitleTracks = session.subtitle_tracks || [];
+    if (session.subtitle_index !== -1 && !subtitleTracks.some((track) => track.index === session.subtitle_index)) {
+      const preferred = subtitleTracks.find((track) => track.default) || subtitleTracks.find((track) => track.forced);
+      session.subtitle_index = preferred?.index ?? -1;
     }
 
     const item = session.item;
@@ -1809,7 +1832,8 @@
       duration: item.runtime_seconds || 0,
       position: startPos,
       audio_tracks: session.audio_tracks || [],
-      subtitle_tracks: session.subtitle_tracks || [],
+      subtitle_tracks: subtitleTracks,
+      subtitle_index: session.subtitle_index,
     });
 
     if (session.needs_embed && enterEmbeddedPlayer(session)) return;
@@ -1825,18 +1849,22 @@
     if (isSameOrigin) video.crossOrigin = 'anonymous';
     else video.removeAttribute('crossorigin');
 
-    (session.subtitle_tracks || []).forEach((st) => {
-      const tr = document.createElement('track');
-      tr.kind = 'subtitles';
-      tr.label = st.title;
-      tr.srclang = st.language || 'fr';
-      tr.src = st.url;
-      video.appendChild(tr);
-    });
-
     const mediaEvents = new AbortController();
     p.mediaEvents = mediaEvents;
     const options = { signal: mediaEvents.signal };
+    for (const subtitle of subtitleTracks) {
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = subtitle.title;
+      track.srclang = subtitle.language || 'fr';
+      track.dataset.subtitleIndex = String(subtitle.index);
+      track.src = subtitle.url;
+      track.addEventListener('error', () => {
+        if (session.subtitle_index === subtitle.index) showToast(t('player.subtitlesUnavailable'), subtitle.title, 'amber');
+      }, options);
+      video.appendChild(track);
+    }
+    selectSubtitleTrack(video, session.subtitle_index);
     const tryPlay = () => {
       if (p.mediaEvents !== mediaEvents) return;
       video.play().catch((err) => {
@@ -2159,20 +2187,21 @@
       const video = $('tv-video');
       picker.innerHTML = `
         <div class="cc-section-title">${t('player.subtitles')}</div>
-        <button class="glass-btn sm" data-focus data-pick-sub="-1">${t('disabled')}</button>
-        ${tracks.map((t, idx) => `
-          <button class="glass-btn sm" data-focus data-pick-sub="${idx}">${esc(t.title)}</button>
+        <button class="glass-btn sm ${s.subtitle_index === -1 ? 'primary' : ''}" data-focus data-pick-sub="-1">${t('disabled')}</button>
+        ${tracks.map((t) => `
+          <button class="glass-btn sm ${t.index === s.subtitle_index ? 'primary' : ''}" data-focus data-pick-sub="${esc(t.index)}">${esc(t.title)}</button>
         `).join('')}
         <button class="glass-btn sm" data-focus id="close-picker">${t('close')}</button>
       `;
       picker.querySelectorAll('[data-pick-sub]').forEach((b) => {
         b.onclick = () => {
-          const targetIdx = Number(b.dataset.pickSub);
-          Array.from(video.textTracks || []).forEach((tt, i) => {
-            tt.mode = i === targetIdx ? 'showing' : 'disabled';
-          });
+          const index = Number(b.dataset.pickSub);
+          s.subtitle_index = index;
+          selectSubtitleTrack(video, index);
+          pushTvState({ subtitle_index: index });
           picker.classList.add('hidden');
-          showToast(t('player.subtitles'), targetIdx < 0 ? t('disabled') : tracks[targetIdx]?.title, 'teal', 3);
+          setFocus($('osd-subs-btn'));
+          showToast(t('player.subtitles'), index === -1 ? t('disabled') : tracks.find((track) => track.index === index)?.title, 'teal', 3);
         };
       });
     }

@@ -740,7 +740,8 @@ iptv:
         item = {"Id": "movie", "Type": "Movie", "Name": "Movie", "MediaSources": [
             {"Id": "stub", "Container": "strm", "MediaStreams": [video]},
         ]}
-        playback = {"MediaSources": [{"Id": "resolved", "Container": "mkv", "MediaStreams": [video, audio]}]}
+        subtitle = {"Type": "Subtitle", "Index": 3, "Codec": "subrip", "IsDefault": True, "IsForced": True}
+        playback = {"MediaSources": [{"Id": "resolved", "Container": "mkv", "MediaStreams": [video, audio, subtitle]}]}
         jf = app.state.jellyfin
         with (patch.object(jf, "ensure_auth", AsyncMock(return_value=("user", "token"))),
               patch.object(jf, "get_json", AsyncMock(side_effect=[item, playback])) as get):
@@ -750,6 +751,9 @@ iptv:
         session = response.json()
         self.assertEqual(session["mode"], "hls")
         self.assertEqual(session["audio_tracks"][0]["codec"], "eac3")
+        self.assertTrue(session["subtitle_tracks"][0]["forced"])
+        self.assertTrue(session["subtitle_tracks"][0]["default"])
+        self.assertEqual(session["subtitle_tracks"][0]["url"], "/api/jellyfin/subtitles/movie/resolved/3.vtt")
         query = parse_qs(urlsplit(session["stream_url"]).query)
         self.assertEqual(query["MediaSourceId"], ["resolved"])
         self.assertEqual(query["AudioStreamIndex"], ["1"])

@@ -133,6 +133,11 @@ button, input {
   pointer-events: none;
 }
 
+html.tv-kiosk,
+html.tv-kiosk * {
+  cursor: none !important;
+}
+
 /* --------------------------------------------------------------------------
    Focus system - tvOS precision lift (white ring, deep drop shadow, no glow)
    -------------------------------------------------------------------------- */

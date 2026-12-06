@@ -475,6 +475,7 @@ class JellyfinClient:
                             "title": st.get("DisplayTitle") or st.get("Title") or st.get("Language") or f"Sous-titre {st.get('Index')}",
                             "codec": st.get("Codec"),
                             "url": f"/api/jellyfin/subtitles/{item_id}/{source_id}/{st.get('Index')}.vtt",
+                            "forced": bool(st.get("IsForced")),
                             "default": bool(st.get("IsDefault")),
                         })
 

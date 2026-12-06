@@ -123,6 +123,7 @@
     "player.audioTracks": ["Audio tracks", "Pistes audio"],
     "player.singleAudio": ["Only one audio track is available.", "Une seule piste audio disponible."],
     "player.subtitles": ["Subtitles", "Sous-titres"],
+    "player.subtitlesUnavailable": ["Subtitles could not be loaded", "Impossible de charger les sous-titres"],
     "music.stream": ["Audio Stream", "Flux audio"],
     "music.playingOn": ["Playing on {output}", "En lecture sur {output}"],
     "music.backgroundPhotos": ["Play Memories in background", "Lancer les Souvenirs en fond"],
