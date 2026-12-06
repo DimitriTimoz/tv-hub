@@ -1,0 +1,40 @@
+{
+  "host": "0.0.0.0",
+  "port": 8765,
+  "display_output": "HDMI-A-1",
+  "default_mode": "dashboard",
+  "chromium_bin": "chromium",
+  "chromium_profile_dir": "~/.local/share/tv-hub/chromium",
+  "modes": {
+    "dashboard": {
+      "label": "Dashboard HA",
+      "icon": "home",
+      "type": "chromium",
+      "url": "https://ha.timoz.fr"
+    },
+    "jellyfin": {
+      "label": "Jellyfin",
+      "icon": "film",
+      "type": "chromium",
+      "url": "https://stream.timoz.fr"
+    },
+    "kyber": {
+      "label": "Kyber Gaming",
+      "icon": "gamepad",
+      "type": "chromium",
+      "url": "https://192.168.1.14:8080"
+    },
+    "kiosk": {
+      "label": "Photos Immich",
+      "icon": "image",
+      "type": "chromium",
+      "url": "http://192.168.1.14:3000"
+    },
+    "kodi": {
+      "label": "Kodi",
+      "icon": "tv",
+      "type": "command",
+      "command": ["kodi", "--standalone"]
+    }
+  }
+}

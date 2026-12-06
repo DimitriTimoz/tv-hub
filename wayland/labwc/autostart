@@ -1,0 +1,8 @@
+#!/bin/sh
+# Lance le daemon TV Hub et KDE Connect dans la session Wayland labwc
+
+if command -v kdeconnectd >/dev/null 2>&1; then
+  kdeconnectd &
+fi
+
+python3 -m tv_hub.server &
